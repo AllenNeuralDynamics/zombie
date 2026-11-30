@@ -8,6 +8,7 @@ Listens on :3001 and exposes:
   GET  /metadata-service/<path>  allow-listed internal metadata-service proxy
   GET  /s3-list                  public S3 image listing with bucket allow-list
   POST /log-server/camstim-completed
+  POST /telemetry                approved browser usage events
 
 DocDB requests use aind_data_access_api. Metadata-service, S3, and log-server
 requests run server-side where the required network resources are accessible.
@@ -19,13 +20,17 @@ Usage:
 import html
 import json
 import logging
+import os
 import re
 import ssl
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import datetime, timezone
+from pathlib import Path
 
 from aind_data_access_api.document_db import MetadataDbClient
 
@@ -55,6 +60,84 @@ _METADATA_SERVICE_SSL.verify_mode = ssl.CERT_NONE
 
 logging.basicConfig(level=logging.INFO, format="[docdb-proxy] %(message)s")
 log = logging.getLogger(__name__)
+
+telemetry_log = logging.getLogger("zombie.telemetry")
+telemetry_log.setLevel(logging.INFO)
+telemetry_log.propagate = False
+telemetry_handler = logging.StreamHandler(sys.stdout)
+telemetry_handler.setFormatter(logging.Formatter("%(message)s"))
+telemetry_log.addHandler(telemetry_handler)
+
+_telemetry_pages_file = Path(__file__).parent / "dist" / "telemetry-pages.json"
+TELEMETRY_PAGES = frozenset(json.loads(
+    os.environ.get("ZOMBIE_TELEMETRY_PAGES")
+    or (_telemetry_pages_file.read_text() if _telemetry_pages_file.exists() else "[]")
+))
+TELEMETRY_MAX_BYTES = 8192
+_BROWSER_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
+
+
+def _telemetry_search_fields(body):
+    """Accept search counts and field names without accepting query contents."""
+    filter_fields = body.get("filter_fields")
+    result_count = body.get("result_count")
+    if (
+        not isinstance(filter_fields, list) or len(filter_fields) > 40
+        or any(not isinstance(key, str) or not re.fullmatch(r"[a-z_]{1,80}", key) for key in filter_fields)
+        or type(result_count) is not int or result_count < 0
+        or type(body.get("query_builder")) is not bool
+    ):
+        raise ValueError("Invalid search fields")
+    return {key: body[key] for key in ("filter_fields", "result_count", "query_builder")}
+
+
+def _telemetry_selection_fields(body):
+    """Accept bounded identifiers for the combined view's current selection."""
+    fields = {}
+    for key in ("project_name", "subject_id", "asset_name"):
+        value = body.get(key, "")
+        if not isinstance(value, str) or len(value) > 512:
+            raise ValueError("Invalid selection")
+        if value:
+            fields[key] = value
+    return fields
+
+
+def _telemetry_record(body):
+    """Validate an approved browser event and attach server-owned log fields."""
+    if not isinstance(body, dict):
+        raise ValueError("Invalid event")
+    page = body.get("page")
+    browser_id = body.get("browser_id")
+    message = body.get("message")
+    if not isinstance(page, str) or page not in TELEMETRY_PAGES:
+        raise ValueError("Invalid page")
+    if not isinstance(browser_id, str) or not _BROWSER_ID_RE.fullmatch(browser_id):
+        raise ValueError("Invalid browser identifier")
+
+    fields = {}
+    if message == "Search filters changed" and page == "/search":
+        fields = _telemetry_search_fields(body)
+    elif message == "View selection changed" and page == "/view":
+        fields = _telemetry_selection_fields(body)
+    elif message != "Page opened":
+        raise ValueError("Invalid message")
+
+    allowed = {"page", "browser_id", "message"} | set(fields)
+    if message == "View selection changed":
+        allowed |= {"project_name", "subject_id", "asset_name"}
+    if body.keys() - allowed:
+        raise ValueError("Unexpected fields")
+    return {
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "level": "INFO",
+        "message": message,
+        "software_name": "zombie",
+        "page": page,
+        "browser_id": browser_id,
+        **fields,
+    }
+
 
 client_v2 = MetadataDbClient(host="api.allenneuraldynamics.org", version="v2")
 client_v1 = MetadataDbClient(host="api.allenneuraldynamics.org", version="v1")
@@ -192,15 +275,31 @@ class DocDbProxyHandler(BaseHTTPRequestHandler):
             self._respond(404, {"error": "Not found"})
 
     def do_POST(self):
-        """Dispatch supported DocDB and log-server POST routes."""
+        """Dispatch supported DocDB, log-server, and telemetry POST routes."""
         if self.path == "/v1/metadata/search":
             self._handle_search(client_v1)
         elif self.path == "/metadata/search":
             self._handle_search(client_v2)
         elif self.path == "/log-server/camstim-completed":
             self._handle_camstim_completed()
+        elif self.path == "/telemetry":
+            self._handle_telemetry()
         else:
             self._respond(404, {"error": "Not found"})
+
+    def _handle_telemetry(self):
+        """Write one bounded, validated JSON event to container stdout."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if length <= 0 or length > TELEMETRY_MAX_BYTES:
+                self._respond(413, {"error": "Invalid event size"})
+                return
+            record = _telemetry_record(json.loads(self.rfile.read(length)))
+        except (ValueError, UnicodeDecodeError):
+            self._respond(400, {"error": "Invalid tracking event"})
+            return
+        telemetry_log.info(json.dumps(record, separators=(",", ":")))
+        self._respond(200, {"ok": True})
 
     def _handle_camstim_completed(self):
         """Validate a log query and return completed camstim sessions."""
@@ -430,6 +529,8 @@ class DocDbProxyHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         """Send HTTP request messages to the proxy logger."""
+        if self.path == "/telemetry":
+            return
         log.info(fmt, *args)
 
 

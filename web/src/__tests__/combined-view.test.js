@@ -28,10 +28,15 @@ vi.mock('../lib/arrow.js', () => ({
   queryRows: vi.fn(),
 }));
 
+vi.mock('../lib/tracking.js', () => ({
+  createChangeTracker: vi.fn(() => vi.fn()),
+}));
+
 import { queryRows } from '../lib/arrow.js';
 import { createProjectView } from '../project/view.js';
 import { createSubjectView } from '../subject/view.js';
 import { createCombinedView } from '../combined/view.js';
+import { createChangeTracker } from '../lib/tracking.js';
 
 function flushPromises() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -52,6 +57,10 @@ describe('surgery URL state', () => {
     expect(params.get('color')).toBe('red');
     options.onTimelineSelect({ type: 'Acquisition' }, { surgeryKey: null });
     options.onAcquisitionSelect('asset-1');
+    expect(createChangeTracker.mock.results[0].value).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { project_name: '', subject_id: '775743', asset_name: 'asset-1' },
+    );
     params = new URL(window.location.href).searchParams;
     expect(params.has('surgery')).toBe(false);
     expect(params.has('surgery_tab')).toBe(false);

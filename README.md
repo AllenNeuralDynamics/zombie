@@ -54,6 +54,40 @@ cd web && npm run dev
 
 Open <http://localhost:5173>.
 
+### Usage logs
+
+Search, View, and the seven nav-linked platform pages send usage events to
+`POST /telemetry`. Events include a random `browser_id` stored in
+`localStorage` under `zombie.browser_id.v1`; clearing site data generates a new
+ID. Tracking sends no IP address, fingerprint, raw search query, or user identity.
+Other pages do not generate tracking IDs or events.
+
+The Python proxy writes one JSON line per event to stdout with `timestamp`
+(UTC), `level` (`INFO`), `message`, `software_name` (`zombie`), `page`, and
+`browser_id`. Search changes include filter field names and result counts;
+View selections include the selected project, subject, and asset identifiers.
+Telemetry failures do not block the interface.
+
+`npm start` / `npm run docdb` supplies the approved routes from the route
+manifest. Production builds emit the same allow-list in
+`dist/telemetry-pages.json`, which the container's proxy reads on startup.
+Supervisor forwards stdout for collection by the ECS task's log driver.
+
+After deploying to dev, open Search, change a filter, visit a platform page,
+and select a subject in View. Verify the events in the task's CloudWatch log
+group using Logs Insights:
+
+```text
+fields @timestamp, message, page, browser_id, subject_id, result_count
+| filter software_name = "zombie"
+| sort @timestamp desc
+| limit 50
+```
+
+The browser ID should survive reloads and navigation, and hidden pages should
+produce no telemetry requests. If storage is blocked, the ID lasts for the
+current page only.
+
 ### Tests
 
 ```bash
