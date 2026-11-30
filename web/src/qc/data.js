@@ -1,3 +1,4 @@
+import { isJsReference } from './js-references.js';
 export function parseQCRecord(record) {
   const qc = record.quality_control ?? {};
   const metrics = [];
@@ -16,7 +17,7 @@ export function parseQCRecord(record) {
         normalized.push(parsedMetric);
         if (typeof parsedMetric.reference === 'string' && parsedMetric.reference) {
           const parts = parsedMetric.reference.split(';').map(part => part.trim()).filter(Boolean);
-          if (parts.some(part => normalizeReference(part) !== part)) {
+          if (parts.some(part => !isJsReference(part) && normalizeReference(part) !== part)) {
             metricErrors.push(`Metric "${parsedMetric.name ?? index + 1}": the media path had to be normalized for display. Please report this to the owner of the processing pipeline so they can fix the QCMetric.reference.`);
           }
         }
@@ -187,6 +188,10 @@ export function resolveReference(reference, s3Bucket, s3Prefix, rawS3Loc = '') {
 
   if (reference.includes(';')) {
     return { url: reference, type: 'multi' };
+  }
+
+  if (isJsReference(reference)) {
+    return { url: reference.trim(), type: 'js' };
   }
 
   const decodedReference = normalizeReference(reference);

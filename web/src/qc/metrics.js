@@ -1,4 +1,4 @@
-import { getMetricStatus, isCustomMetric, parseCurationValues, resolveReference } from './data.js';
+import { decodeReferenceUrl, getMetricStatus, isCustomMetric, parseCurationValues, resolveReference } from './data.js';
 import {
   canEditMetricStatus,
   canEditMetricValue,
@@ -7,6 +7,7 @@ import {
   valueText,
 } from './edit-model.js';
 import { renderMedia } from './media.js';
+import { annotateJsAction, describeJsAction, isJsReference, parseJsReference, referenceActions, referenceGroupKey, runJsAction } from './js-references.js';
 import {
   buildEphysCurationUrl,
   isEphysCurationMetric,
@@ -280,6 +281,23 @@ function draftStatus(metric, edit) {
   return edit?.statusDrafts?.[metric.name] ?? getMetricStatus(metric);
 }
 
+function groupMetricsByReference(metrics) {
+  const groups = new Map();
+  for (const metric of metrics) {
+    const reference = referenceGroupKey(metric.reference ?? '');
+    if (!groups.has(reference)) groups.set(reference, []);
+    groups.get(reference).push(metric);
+  }
+  return groups;
+}
+
+function sortMetricsByStatus(metrics, edit) {
+  const priority = { fail: 0, pending: 1, pass: 2 };
+  return [...metrics].sort((left, right) =>
+    priority[statusDotClass(draftStatus(left, edit))] - priority[statusDotClass(draftStatus(right, edit))],
+  );
+}
+
 function valueEditEnabled(metric, edit) {
   return Boolean(edit?.enabled && edit.editableMetricNames?.has(metric.name) && edit.onValue &&
     canEditMetricValue(metric, { allowEditingValues: edit.allowEditingValues }));
@@ -501,10 +519,75 @@ function buildMetricCard(metric, edit = {}, media = {}, { suppressValue = false 
 
   card.appendChild(renderMetricStatus(metric, edit));
 
+  const actions = media.getActionTarget ? referenceActions(metric.reference) : [];
+  if (actions.length) {
+    const bar = document.createElement('div');
+    bar.className = 'metric-actions';
+    for (const action of actions) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'metric-action-btn';
+      button.textContent = describeJsAction(metric.reference, action);
+      button.addEventListener('click', () => {
+        const target = media.getActionTarget();
+        if (target) runJsAction(target, action);
+      });
+      bar.appendChild(action.name === 'goto' ? pairWithCopyButton(button, action.args) : button);
+    }
+    card.appendChild(bar);
+  }
+
   return card;
 }
 
-function renderReferenceLink(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit = {}) {
+function pairWithCopyButton(button, text) {
+  const pair = document.createElement('span');
+  pair.className = 'metric-action-pair';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'metric-action-copy';
+  copy.textContent = '⧉';
+  copy.setAttribute('aria-label', 'Copy coordinates');
+  copy.addEventListener('click', () => {
+    navigator.clipboard?.writeText(text).then(() => {
+      copy.textContent = '✓';
+      setTimeout(() => { copy.textContent = '⧉'; }, 1500);
+    }).catch(() => {});
+  });
+  pair.append(button, copy);
+  return pair;
+}
+
+function findActionTarget(root) {
+  if (!root) return null;
+  if (root.qcActions) return root;
+  return [...root.querySelectorAll('*')].find(el => el.qcActions) ?? null;
+}
+
+/** Records every action of the metrics sharing a rendered js: view (e.g. review points). */
+function annotateGroup(target, groupMetrics, edit) {
+  if (!target) return;
+  for (const metric of groupMetrics) {
+    const meta = { metric: metric.name ?? '', status: draftStatus(metric, edit) };
+    for (const action of referenceActions(metric.reference)) annotateJsAction(target, action, meta);
+  }
+}
+
+function hasJsReference(reference) {
+  return reference.split(';').some(part => isJsReference(part.trim()));
+}
+
+/** Short display text for a reference: js: type, or the last path segment without query/hash. */
+export function referenceLabel(reference) {
+  return reference.split(';').map(part => part.trim()).filter(Boolean).map((part) => {
+    const js = parseJsReference(part);
+    if (js) return js.type || part;
+    const path = decodeReferenceUrl(part).split(/[?#]/)[0].replace(/\/+$/, '');
+    return path.split('/').pop() || part;
+  }).join(', ') || reference;
+}
+
+function renderReferenceLink(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit = {}, allMetrics = []) {
   const reference = typeof metric === 'string' ? metric : metric?.reference ?? '';
   const ephysCuration = typeof metric !== 'string' && isEphysCurationMetric(metric);
   const cell = document.createElement('td');
@@ -523,15 +606,16 @@ function renderReferenceLink(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, ed
       identifier: 'reference-link',
     })
     : resolveReferenceUrl(reference, s3Bucket, s3Prefix, rawS3Loc);
-  link.textContent = reference.split('/').pop() || reference;
+  link.textContent = referenceLabel(reference);
   link.addEventListener('click', (event) => {
     event.preventDefault();
-    openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit);
+    openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit, allMetrics);
   });
   const anchor = document.createElement('span');
   anchor.className = 'qc-reference-anchor';
   anchor.appendChild(link);
   cell.appendChild(anchor);
+  if (hasJsReference(reference)) return cell;
 
   const preview = document.createElement('div');
   preview.className = 'qc-reference-preview';
@@ -560,7 +644,7 @@ function resolveReferenceUrl(reference, s3Bucket, s3Prefix, rawS3Loc) {
   return resolveReference(parts[0] || reference, s3Bucket, s3Prefix, rawS3Loc).url || '#';
 }
 
-function openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit = {}) {
+function openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit = {}, allMetrics = []) {
   const reference = typeof metric === 'string' ? metric : metric?.reference ?? '';
   const ephysCuration = typeof metric !== 'string' && isEphysCurationMetric(metric);
   const overlay = document.createElement('div');
@@ -581,7 +665,7 @@ function openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, ed
   dialog.appendChild(close);
   const content = ephysCuration
     ? renderEphysCuration(metric, { s3Bucket, s3Prefix, assetName, rawS3Loc, edit })
-    : renderMedia(reference, s3Bucket, s3Prefix, assetName, rawS3Loc);
+    : renderReferenceMedia(metric, reference, s3Bucket, s3Prefix, assetName, rawS3Loc, edit, allMetrics);
   dialog.appendChild(content);
   overlay.appendChild(dialog);
   overlay.addEventListener('click', event => {
@@ -591,6 +675,23 @@ function openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, ed
     }
   });
   document.body.appendChild(overlay);
+}
+
+/**
+ * Dialog media for one metric. A single js: reference renders the same shared
+ * view as the accordion (every point of the metrics grouped with it), focused on this metric.
+ */
+function renderReferenceMedia(metric, reference, s3Bucket, s3Prefix, assetName, rawS3Loc, edit, allMetrics) {
+  if (typeof metric === 'string' || reference.includes(';') || !isJsReference(reference)) {
+    return renderMedia(reference, s3Bucket, s3Prefix, assetName, rawS3Loc);
+  }
+  const key = referenceGroupKey(reference);
+  const group = allMetrics.filter(m => referenceGroupKey(m.reference ?? '') === key);
+  const media = renderMedia(key, s3Bucket, s3Prefix, assetName, rawS3Loc);
+  const target = findActionTarget(media);
+  annotateGroup(target, group.includes(metric) ? group : [...group, metric], edit);
+  if (target) for (const action of referenceActions(reference)) runJsAction(target, action);
+  return media;
 }
 
 function renderTableMetricValue(metric, edit, media = {}) {
@@ -653,14 +754,16 @@ export function renderMetricsTable(metrics, s3Bucket, s3Prefix, assetName, rawS3
     const groupCell = groupRow.insertCell();
     groupCell.colSpan = 4;
     groupCell.textContent = group.label;
-    for (const metric of group.metrics) {
+    const orderedMetrics = [...groupMetricsByReference(group.metrics).values()]
+      .flatMap(referenceMetrics => sortMetricsByStatus(referenceMetrics, edit));
+    for (const metric of orderedMetrics) {
       try {
         const row = document.createElement('tr');
         const status = draftStatus(metric, edit);
         const statusShade = statusShadeClass(status);
         row.className = `qc-metrics-table-row${statusShade ? ` ${statusShade}` : ''}`;
         row.dataset.qcStatusMetric = metric.name ?? '';
-        row.appendChild(renderReferenceLink(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit));
+        row.appendChild(renderReferenceLink(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit, metrics));
         row.insertCell().textContent = metric.name ?? '';
         const valueCell = row.insertCell();
         valueCell.appendChild(renderTableMetricValue(metric, edit, { s3Bucket, s3Prefix, assetName, rawS3Loc }));
@@ -688,12 +791,7 @@ export function renderMetrics(metrics, s3Bucket, s3Prefix, assetName, rawS3Loc =
   container.className = 'qc-accordion';
   const ephysPanels = [];
 
-  const groups = new Map();
-  for (const m of metrics) {
-    const ref = m.reference ?? '';
-    if (!groups.has(ref)) groups.set(ref, []);
-    groups.get(ref).push(m);
-  }
+  const groups = groupMetricsByReference(metrics);
 
   let first = true;
   for (const [ref, groupMetrics] of groups) {
@@ -717,17 +815,19 @@ export function renderMetrics(metrics, s3Bucket, s3Prefix, assetName, rawS3Loc =
       if (bodyLoaded) return;
       bodyLoaded = true;
       const currentEdit = getEditState();
+      let groupMedia = null;
+      const getActionTarget = () => findActionTarget(groupMedia);
 
       const leftCol = document.createElement('div');
       // With a media reference the cards sit in a fixed-width column beside the media;
       // without one they fill the width as a responsive grid instead of a single stack.
       leftCol.className = ref ? 'accordion-metrics' : 'accordion-metrics accordion-metrics-grid';
-      for (const m of groupMetrics) {
+      for (const m of sortMetricsByStatus(groupMetrics, currentEdit)) {
         try {
           leftCol.appendChild(buildMetricCard(
             m,
             currentEdit,
-            { s3Bucket, s3Prefix, assetName, rawS3Loc },
+            { s3Bucket, s3Prefix, assetName, rawS3Loc, getActionTarget },
             { suppressValue: isEphysCurationMetric(m) },
           ));
         } catch (error) {
@@ -752,8 +852,9 @@ export function renderMetrics(metrics, s3Bucket, s3Prefix, assetName, rawS3Loc =
             body.appendChild(panel);
           }
         } else {
-          const media = renderMedia(ref, s3Bucket, s3Prefix, assetName, rawS3Loc);
-          body.appendChild(media);
+          groupMedia = renderMedia(ref, s3Bucket, s3Prefix, assetName, rawS3Loc);
+          annotateGroup(findActionTarget(groupMedia), groupMetrics, currentEdit);
+          body.appendChild(groupMedia);
         }
       }
     };
