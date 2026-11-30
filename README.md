@@ -68,6 +68,12 @@ The Python proxy writes one JSON line per event to stdout with `timestamp`
 View selections include the selected project, subject, and asset identifiers.
 Telemetry failures do not block the interface.
 
+Events include `bot_suspected` and `bot_signals` based on disclosed browser
+automation (`webdriver`) and recognized bot user-agent signatures
+(`known_bot_user_agent`). User-agent strings are not stored. These are
+best-effort labels; unfamiliar browsers are accepted and suspected bots remain
+in the logs so they can be excluded from usage queries.
+
 `npm start` / `npm run docdb` supplies the approved routes from the route
 manifest. Production builds emit the same allow-list in
 `dist/telemetry-pages.json`, which the container's proxy reads on startup.
@@ -80,6 +86,7 @@ group using Logs Insights:
 ```text
 fields @timestamp, message, page, browser_id, subject_id, result_count
 | filter software_name = "zombie"
+| filter bot_suspected = false
 | sort @timestamp desc
 | limit 50
 ```

@@ -32,11 +32,13 @@ class TelemetryTests(unittest.TestCase):
             "browser_id": "de12d53e-d7a9-47eb-9b0f-4c055561d609",
         }
 
-    def request(self, body, length=None):
+    def request(self, body, length=None, user_agent=""):
         """Dispatch a telemetry request with an in-memory HTTP body."""
         handler = proxy.DocDbProxyHandler.__new__(proxy.DocDbProxyHandler)
         handler.path = "/telemetry"
-        handler.headers = {"Content-Length": str(len(body) if length is None else length)}
+        handler.headers = {
+            "Content-Length": str(len(body) if length is None else length), "User-Agent": user_agent,
+        }
         handler.rfile = io.BytesIO(body)
         handler._respond = Mock()
         handler.do_POST()
@@ -49,8 +51,30 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         record = json.loads(lines[0])
         self.assertEqual(record, {**self.event, "timestamp": record["timestamp"],
-                                  "level": "INFO", "software_name": "zombie"})
+                                  "level": "INFO", "software_name": "zombie",
+                                  "bot_suspected": False, "bot_signals": []})
         self.assertIsNotNone(datetime.fromisoformat(record["timestamp"]).tzinfo)
+
+    def test_bot_signals(self):
+        """Flag automation and known bot signatures while retaining every valid event."""
+        for webdriver, user_agent, signals in [
+            (True, "Mozilla/5.0 Chrome/140.0", ["webdriver"]),
+            (False, "Mozilla/5.0 (compatible; Googlebot/2.1)", ["known_bot_user_agent"]),
+            (True, "Mozilla/5.0 HeadlessChrome/140.0", ["webdriver", "known_bot_user_agent"]),
+            (False, "curl/8.0", ["known_bot_user_agent"]),
+            (False, "Mozilla/5.0 Chrome/140.0", []),
+            (False, "CustomResearchBrowser/1.0", []),
+        ]:
+            with self.subTest(webdriver=webdriver, user_agent=user_agent):
+                self.output.seek(0)
+                self.output.truncate()
+                event = {**self.event, "webdriver": webdriver}
+                self.assertEqual(self.request(json.dumps(event).encode(), user_agent=user_agent), 200)
+                record = json.loads(self.output.getvalue())
+                self.assertEqual(record["bot_suspected"], bool(signals))
+                self.assertEqual(record["bot_signals"], signals)
+                self.assertNotIn("webdriver", record)
+                self.assertNotIn("user_agent", record)
 
     def test_search_and_selection_fields(self):
         """Keep search summaries and selected identifiers structured."""
@@ -70,6 +94,7 @@ class TelemetryTests(unittest.TestCase):
             {**self.event, "page": "/record"}, {**self.event, "browser_id": "not-a-uuid"},
             {**self.event, "message": "Arbitrary text"}, {**self.event, "url": "secret"},
             {**self.event, "message": "Search filters changed", "page": "/view"},
+            {**self.event, "webdriver": "false"}, {**self.event, "bot_suspected": False},
             {**self.event, "message": "Search filters changed", "filter_fields": ["raw query"],
              "result_count": 1, "query_builder": False}, [], {**self.event, "page": []},
         ]

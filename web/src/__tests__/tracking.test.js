@@ -74,6 +74,15 @@ describe('browser tracking', () => {
     expect(crypto.randomUUID).toHaveBeenCalledOnce();
   });
 
+  it('reports disclosed automation as a boolean', () => {
+    vi.stubGlobal('navigator', { webdriver: true });
+    trackEvent('Page opened');
+    expect(JSON.parse(fetch.mock.lastCall[1].body).webdriver).toBe(true);
+    vi.stubGlobal('navigator', {});
+    trackEvent('Page opened');
+    expect(JSON.parse(fetch.mock.lastCall[1].body).webdriver).toBe(false);
+  });
+
   it('debounces changes, suppresses repeats, and cancels a change reverted before emission', () => {
     const changed = createChangeTracker('Search filters changed', 'initial');
     changed('initial', {});

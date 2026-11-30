@@ -20,7 +20,10 @@ export function trackEvent(message, fields = {}) {
   try {
     const page = window.location.pathname.replace(/\.html$/, '').replace(/\/$/, '');
     if (!TRACKED_ROUTES.includes(page)) return;
-    const body = JSON.stringify({ ...fields, message, page, browser_id: browserId() });
+    const body = JSON.stringify({
+      ...fields, message, page, browser_id: browserId(),
+      webdriver: globalThis.navigator?.webdriver === true,
+    });
     void fetch('/telemetry', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

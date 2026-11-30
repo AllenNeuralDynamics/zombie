@@ -75,6 +75,23 @@ TELEMETRY_PAGES = frozenset(json.loads(
 ))
 TELEMETRY_MAX_BYTES = 8192
 _BROWSER_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", re.I)
+_BOT_USER_AGENT_RE = re.compile(
+    r"\b(?:HeadlessChrome|Googlebot|bingbot|DuckDuckBot|Baiduspider|YandexBot|Applebot|"
+    r"GPTBot|ClaudeBot|curl|wget|python-requests|Python-urllib|httpx)\b", re.I,
+)
+
+
+def _telemetry_bot_fields(body, user_agent):
+    """Tag disclosed automation and recognized bot clients without storing user agents."""
+    webdriver = body.get("webdriver", False)
+    if type(webdriver) is not bool:
+        raise ValueError("Invalid automation flag")
+    signals = []
+    if webdriver:
+        signals.append("webdriver")
+    if _BOT_USER_AGENT_RE.search(user_agent[:1024]):
+        signals.append("known_bot_user_agent")
+    return {"bot_suspected": bool(signals), "bot_signals": signals}
 
 
 def _telemetry_search_fields(body):
@@ -103,7 +120,7 @@ def _telemetry_selection_fields(body):
     return fields
 
 
-def _telemetry_record(body):
+def _telemetry_record(body, user_agent=""):
     """Validate an approved browser event and attach server-owned log fields."""
     if not isinstance(body, dict):
         raise ValueError("Invalid event")
@@ -123,7 +140,7 @@ def _telemetry_record(body):
     elif message != "Page opened":
         raise ValueError("Invalid message")
 
-    allowed = {"page", "browser_id", "message"} | set(fields)
+    allowed = {"page", "browser_id", "message", "webdriver"} | set(fields)
     if message == "View selection changed":
         allowed |= {"project_name", "subject_id", "asset_name"}
     if body.keys() - allowed:
@@ -136,6 +153,7 @@ def _telemetry_record(body):
         "page": page,
         "browser_id": browser_id,
         **fields,
+        **_telemetry_bot_fields(body, user_agent),
     }
 
 
@@ -294,7 +312,9 @@ class DocDbProxyHandler(BaseHTTPRequestHandler):
             if length <= 0 or length > TELEMETRY_MAX_BYTES:
                 self._respond(413, {"error": "Invalid event size"})
                 return
-            record = _telemetry_record(json.loads(self.rfile.read(length)))
+            record = _telemetry_record(
+                json.loads(self.rfile.read(length)), self.headers.get("User-Agent", ""),
+            )
         except (ValueError, UnicodeDecodeError):
             self._respond(400, {"error": "Invalid tracking event"})
             return
