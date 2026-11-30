@@ -32,6 +32,7 @@
 import { createProjectView } from '../project/view.js';
 import { createSubjectView } from '../subject/view.js';
 import { queryRows } from '../lib/arrow.js';
+import { createChangeTracker } from '../lib/tracking.js';
 
 /**
  * Resolve an asset-only deep link through the canonical asset index.
@@ -99,6 +100,7 @@ export function createCombinedView(opts = {}) {
   let currentSurgery = initialSurgery;
   let currentSurgeryTab = initialSurgeryTab;
   let _preserveAsset = !!initialAsset;
+  const trackSelection = createChangeTracker('View selection changed', undefined, 0);
 
   // ── Section scaffolding ──────────────────────────────────────────────────
   const { details: projectDetails, body: projectBody, setDetail: setProjectDetail } =
@@ -121,6 +123,12 @@ export function createCombinedView(opts = {}) {
 
   // ── URL sync ───────────────────────────────────────────────────────────────
   function syncUrl() {
+    const selection = {
+      project_name: currentProject,
+      subject_id: currentSubject,
+      asset_name: currentAsset,
+    };
+    trackSelection(JSON.stringify(selection), selection);
     const p = new URLSearchParams(window.location.search);
     if (currentProject) p.set('project', currentProject); else p.delete('project');
     p.delete('project_name');
