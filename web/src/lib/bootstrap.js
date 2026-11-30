@@ -14,6 +14,7 @@ import { fetchMetadata, registerEagerTables, RequiredTablesError, getResolvedVer
 import { setMetadata } from './registry.js';
 import { VERSIONS_URL } from '../constants.js';
 import { buildTableLoadErrorBox, buildTableLoadWarningBox } from './table-load-error.js';
+import { trackEvent } from './tracking.js';
 
 /**
  * Connect DuckDB, fetch metadata, register tables, then call the view factory.
@@ -36,6 +37,7 @@ export async function bootstrap(createView, { graceful = false, requiredTables =
   const loadingEl = document.getElementById('loading-message');
   const app = document.getElementById('app');
   if (!app) return;
+  trackEvent('Page opened');
 
   // The loading element already renders a spinning circle via CSS (::before).
   // We only update its text label as tables come online — never replace the

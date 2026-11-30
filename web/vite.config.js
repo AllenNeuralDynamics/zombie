@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import { resolve, basename } from 'path';
 import react from '@vitejs/plugin-react';
 import { PAGES, renderHeader, renderThemeInit } from './build/header-template.js';
-import { selectRoutes } from './build/routes.js';
+import { selectRoutes, TRACKED_ROUTES } from './build/routes.js';
 
 /**
  * Inject shared page-shell fragments — the app header and the pre-paint
@@ -30,6 +30,21 @@ function sharedHeaderPlugin(routes) {
   };
 }
 
+function telemetryPagesPlugin(routes) {
+  return {
+    name: 'telemetry-pages',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'telemetry-pages.json',
+        source: JSON.stringify(TRACKED_ROUTES.filter((route) =>
+          routes.some((page) => page.route === route),
+        )),
+      });
+    },
+  };
+}
+
 /**
  * Which release channel this invocation builds (see `build/routes.js`).
  *
@@ -48,12 +63,15 @@ export default defineConfig(({ command }) => {
   return {
     // The React plugin is scoped to .jsx/.tsx only so it never runs Babel over the
     // Preact + htm (.js) code that makes up the rest of the app.
-    plugins: [sharedHeaderPlugin(routes), react({ include: /\.(jsx|tsx)$/ })],
+    plugins: [sharedHeaderPlugin(routes), telemetryPagesPlugin(routes), react({ include: /\.(jsx|tsx)$/ })],
     // Serve the `web/` directory as the project root during dev
     server: {
       port: 5173,
       open: true,
       proxy: {
+        '/telemetry': {
+          target: 'http://localhost:3001',
+        },
         // Forward /metadata-service/* → docdb_proxy.py, which calls
         // https://aind-metadata-service/* (internal-only, self-signed cert).
         '/metadata-service': {

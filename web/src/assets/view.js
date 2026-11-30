@@ -13,6 +13,7 @@ import { queryRows } from '../lib/arrow.js';
 import { buildInteractiveModalityHistogram } from '../lib/charts.js';
 import { ensureTable } from '../lib/registry.js';
 import { buildQueryBuilder } from './query-builder.js';
+import { createChangeTracker } from '../lib/tracking.js';
 
 // Re-export for backward compatibility with tests
 export { formatDatetime, sortRows, uniqueValues, filterRows };
@@ -445,6 +446,10 @@ export function createAssetsView(coord) {
 
     readFromUrl();
 
+    const trackFilters = createChangeTracker(
+      'Search filters changed', JSON.stringify([filters, queryFilterNames]),
+    );
+
     const table = document.createElement('table');
     table.className = 'assets-table';
     
@@ -547,6 +552,11 @@ export function createAssetsView(coord) {
     function refresh() {
       writeToUrl();
       const rows = visibleRows();
+      trackFilters(JSON.stringify([filters, queryFilterNames]), {
+        filter_fields: Object.keys(filters).filter((key) => filters[key]),
+        query_builder: queryFilterNames !== null,
+        result_count: rows.length,
+      });
       const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
       if (page >= totalPages) page = totalPages - 1;
 
