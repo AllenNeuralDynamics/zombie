@@ -1,4 +1,12 @@
-import { decodeReferenceUrl, getMetricStatus, isCustomMetric, parseCurationValues, resolveReference } from './data.js';
+import {
+  decodeReferenceUrl,
+  getMetricStatus,
+  isCustomMetric,
+  parseCurationValues,
+  parseReferenceComponents,
+  referenceGroupKey,
+  resolveReference,
+} from './data.js';
 import {
   canEditMetricStatus,
   canEditMetricValue,
@@ -7,7 +15,7 @@ import {
   valueText,
 } from './edit-model.js';
 import { renderMedia } from './media.js';
-import { annotateJsAction, describeJsAction, isJsReference, parseJsReference, referenceActions, referenceGroupKey, runJsAction } from './js-references.js';
+import { annotateJsAction, describeJsAction, runJsAction } from './js-references.js';
 import {
   buildEphysCurationUrl,
   isEphysCurationMetric,
@@ -519,17 +527,21 @@ function buildMetricCard(metric, edit = {}, media = {}, { suppressValue = false 
 
   card.appendChild(renderMetricStatus(metric, edit));
 
-  const actions = media.getActionTarget ? referenceActions(metric.reference) : [];
+  const actions = media.getActionTarget
+    ? parseReferenceComponents(metric.reference).flatMap((component, componentIndex) =>
+      (component.js?.actions ?? []).map(action => ({ action, componentIndex, reference: component.reference })),
+    )
+    : [];
   if (actions.length) {
     const bar = document.createElement('div');
     bar.className = 'metric-actions';
-    for (const action of actions) {
+    for (const { action, componentIndex, reference } of actions) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'metric-action-btn';
-      button.textContent = describeJsAction(metric.reference, action);
+      button.textContent = describeJsAction(reference, action);
       button.addEventListener('click', () => {
-        const target = media.getActionTarget();
+        const target = media.getActionTarget(componentIndex);
         if (target) runJsAction(target, action);
       });
       bar.appendChild(action.name === 'goto' ? pairWithCopyButton(button, action.args) : button);
@@ -558,29 +570,37 @@ function pairWithCopyButton(button, text) {
   return pair;
 }
 
-function findActionTarget(root) {
+function findActionTarget(root, componentIndex = 0) {
   if (!root) return null;
-  if (root.qcActions) return root;
-  return [...root.querySelectorAll('*')].find(el => el.qcActions) ?? null;
+  const component = root.qcJsTargets?.[componentIndex];
+  if (component) {
+    if (component.qcActions) return component;
+    return [...component.querySelectorAll('*')].find(el => el.qcActions) ?? null;
+  }
+  if (!root.qcJsTargets && root.qcActions) return root;
+  if (!root.qcJsTargets) return [...root.querySelectorAll('*')].find(el => el.qcActions) ?? null;
+  return null;
 }
 
 /** Records every action of the metrics sharing a rendered js: view (e.g. review points). */
-function annotateGroup(target, groupMetrics, edit) {
-  if (!target) return;
+function annotateGroup(media, groupMetrics, edit) {
   for (const metric of groupMetrics) {
     const meta = { metric: metric.name ?? '', status: draftStatus(metric, edit) };
-    for (const action of referenceActions(metric.reference)) annotateJsAction(target, action, meta);
+    for (const [componentIndex, component] of parseReferenceComponents(metric.reference).entries()) {
+      const target = findActionTarget(media, componentIndex);
+      if (!target) continue;
+      for (const action of component.js?.actions ?? []) annotateJsAction(target, action, meta);
+    }
   }
 }
 
 function hasJsReference(reference) {
-  return reference.split(';').some(part => isJsReference(part.trim()));
+  return parseReferenceComponents(reference).some(component => component.js);
 }
 
 /** Short display text for a reference: js: type, or the last path segment without query/hash. */
 export function referenceLabel(reference) {
-  return reference.split(';').map(part => part.trim()).filter(Boolean).map((part) => {
-    const js = parseJsReference(part);
+  return parseReferenceComponents(reference).map(({ reference: part, js }) => {
     if (js) return js.type || part;
     const path = decodeReferenceUrl(part).split(/[?#]/)[0].replace(/\/+$/, '');
     return path.split('/').pop() || part;
@@ -640,8 +660,8 @@ function renderReferenceLink(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, ed
 }
 
 function resolveReferenceUrl(reference, s3Bucket, s3Prefix, rawS3Loc) {
-  const parts = reference.split(';').map(part => part.trim()).filter(Boolean);
-  return resolveReference(parts[0] || reference, s3Bucket, s3Prefix, rawS3Loc).url || '#';
+  const first = parseReferenceComponents(reference)[0]?.reference ?? reference;
+  return resolveReference(first, s3Bucket, s3Prefix, rawS3Loc).url || '#';
 }
 
 function openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, edit = {}, allMetrics = []) {
@@ -678,19 +698,21 @@ function openReferenceDialog(metric, s3Bucket, s3Prefix, assetName, rawS3Loc, ed
 }
 
 /**
- * Dialog media for one metric. A single js: reference renders the same shared
- * view as the accordion (every point of the metrics grouped with it), focused on this metric.
+ * Dialog media renders shared js: views like the accordion, focused on this metric's actions.
  */
 function renderReferenceMedia(metric, reference, s3Bucket, s3Prefix, assetName, rawS3Loc, edit, allMetrics) {
-  if (typeof metric === 'string' || reference.includes(';') || !isJsReference(reference)) {
+  const components = parseReferenceComponents(reference);
+  if (typeof metric === 'string' || !components.some(component => component.js)) {
     return renderMedia(reference, s3Bucket, s3Prefix, assetName, rawS3Loc);
   }
   const key = referenceGroupKey(reference);
   const group = allMetrics.filter(m => referenceGroupKey(m.reference ?? '') === key);
   const media = renderMedia(key, s3Bucket, s3Prefix, assetName, rawS3Loc);
-  const target = findActionTarget(media);
-  annotateGroup(target, group.includes(metric) ? group : [...group, metric], edit);
-  if (target) for (const action of referenceActions(reference)) runJsAction(target, action);
+  annotateGroup(media, group.includes(metric) ? group : [...group, metric], edit);
+  for (const [componentIndex, component] of components.entries()) {
+    const target = findActionTarget(media, componentIndex);
+    if (target) for (const action of component.js?.actions ?? []) runJsAction(target, action);
+  }
   return media;
 }
 
@@ -816,7 +838,7 @@ export function renderMetrics(metrics, s3Bucket, s3Prefix, assetName, rawS3Loc =
       bodyLoaded = true;
       const currentEdit = getEditState();
       let groupMedia = null;
-      const getActionTarget = () => findActionTarget(groupMedia);
+      const getActionTarget = componentIndex => findActionTarget(groupMedia, componentIndex);
 
       const leftCol = document.createElement('div');
       // With a media reference the cards sit in a fixed-width column beside the media;
@@ -853,7 +875,7 @@ export function renderMetrics(metrics, s3Bucket, s3Prefix, assetName, rawS3Loc =
           }
         } else {
           groupMedia = renderMedia(ref, s3Bucket, s3Prefix, assetName, rawS3Loc);
-          annotateGroup(findActionTarget(groupMedia), groupMetrics, currentEdit);
+          annotateGroup(groupMedia, groupMetrics, currentEdit);
           body.appendChild(groupMedia);
         }
       }

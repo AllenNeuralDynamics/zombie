@@ -35,18 +35,6 @@ export function parseJsReference(reference) {
   return { type, params, actions };
 }
 
-/** The reference with `action` params removed; metrics sharing a key share one rendered view. */
-export function referenceGroupKey(reference) {
-  const parsed = parseJsReference(reference);
-  if (!parsed) return reference ?? '';
-  const query = parsed.params.toString();
-  return `js:${parsed.type}${query ? `?${query}` : ''}`;
-}
-
-export function referenceActions(reference) {
-  return parseJsReference(reference)?.actions ?? [];
-}
-
 export function describeJsAction(reference, action) {
   const labels = ACTION_LABELS[parseJsReference(reference)?.type] ?? {};
   const label = Object.hasOwn(labels, action.name) ? labels[action.name] : action.name;

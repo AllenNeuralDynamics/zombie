@@ -1,4 +1,4 @@
-import { normalizeReference, resolveReference } from './data.js';
+import { normalizeReference, parseReferenceComponents, resolveReference } from './data.js';
 import { renderJsReference } from './js-references.js';
 import { QC_API_BASE } from '../constants.js';
 
@@ -88,36 +88,46 @@ export function renderMedia(reference, s3Bucket, s3Prefix, assetName, rawS3Loc =
     return empty;
   }
 
+  const components = parseReferenceComponents(reference);
   if (reference.includes(';')) {
-    const parts = reference.split(';').map(s => s.trim()).filter(Boolean);
+    const parts = components.map(component => component.reference);
     // Two-image comparisons render as a swipe/slider overlay (matches Panel's pn.layout.Swipe).
     if (parts.length === 2) {
       const resolved = parts.map(p => resolveReference(p, s3Bucket, s3Prefix, rawS3Loc));
       if (resolved.every(r => r.type === 'image')) {
-        return buildSwipe(parts, resolved, s3Bucket, assetName);
+        const swipe = buildSwipe(parts, resolved, s3Bucket, assetName);
+        swipe.qcJsTargets = parts.map(() => null);
+        return swipe;
       }
     }
     const wrapper = document.createElement('div');
     wrapper.className = 'qc-media-multi';
+    wrapper.qcJsTargets = [];
     for (const part of parts) {
-      wrapper.appendChild(renderMedia(part, s3Bucket, s3Prefix, assetName, rawS3Loc));
+      const media = renderMedia(part, s3Bucket, s3Prefix, assetName, rawS3Loc);
+      wrapper.appendChild(media);
+      wrapper.qcJsTargets.push(...(media.qcJsTargets ?? [null]));
     }
     return wrapper;
   }
 
-  const { url, type } = resolveReference(reference, s3Bucket, s3Prefix, rawS3Loc);
-  const presign = needsPresign(reference, s3Bucket, type);
+  const part = components[0]?.reference ?? reference;
+  const { url, type } = resolveReference(part, s3Bucket, s3Prefix, rawS3Loc);
+  const presign = needsPresign(part, s3Bucket, type);
 
   const wrapper = document.createElement('div');
   wrapper.className = 'qc-media';
+  wrapper.qcJsTargets = [null];
 
   if (type === 'js') {
-    wrapper.appendChild(renderJsReference(url, { assetName, s3Bucket, s3Prefix }));
+    const viewer = renderJsReference(url, { assetName, s3Bucket, s3Prefix });
+    wrapper.qcJsTargets[0] = viewer;
+    wrapper.appendChild(viewer);
   } else if (type === 'image') {
     const img = document.createElement('img');
     img.loading = 'lazy';
-    img.alt = reference;
-    appendImageWithState(wrapper, img, url, presign, assetName, reference, true);
+    img.alt = part;
+    appendImageWithState(wrapper, img, url, presign, assetName, part, true);
   } else if (type === 'video') {
     const video = document.createElement('video');
     video.src = presign ? '' : url;
