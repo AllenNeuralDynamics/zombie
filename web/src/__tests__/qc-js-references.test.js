@@ -20,12 +20,22 @@ import {
   percentileRange,
   pickSampleLevel,
 } from '../qc/js-renderers/neuroglancer-data.js';
-import { resolveReference } from '../qc/data.js';
+import { parseReferenceComponents, resolveReference } from '../qc/data.js';
 import { renderMedia } from '../qc/media.js';
 
 const REF = 'js:neuroglancer?skeleton=s3%3A%2F%2Fb%2Fskel&image=s3://b/img.zarr&segments=1,2';
 
 describe('js: references', () => {
+  it('splits ordered reference components without splitting encoded semicolons', () => {
+    const components = parseReferenceComponents(
+      'preview.png; js:neuroglancer?image=s3%3A%2F%2Fb%2Ffirst%3Bsecond&action=goto:1,2,3;;',
+    );
+    expect(components).toHaveLength(2);
+    expect(components[0]).toMatchObject({ reference: 'preview.png', js: null, groupKey: 'preview.png' });
+    expect(components[1].js.params.get('image')).toBe('s3://b/first;second');
+    expect(components[1].js.actions).toEqual([{ name: 'goto', args: '1,2,3' }]);
+  });
+
   it('parses type and decoded params', () => {
     const { type, params } = parseJsReference(REF);
     expect(type).toBe('neuroglancer');

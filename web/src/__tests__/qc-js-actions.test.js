@@ -3,11 +3,10 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   describeJsAction,
   parseJsReference,
-  referenceActions,
-  referenceGroupKey,
   renderJsReference,
   runJsAction,
 } from '../qc/js-references.js';
+import { parseReferenceComponents, referenceGroupKey } from '../qc/data.js';
 import { buildNeuroglancerState, createNeuroglancerActions } from '../qc/js-renderers/neuroglancer.js';
 import { addReviewPoint, REVIEW_LAYER, selectReviewPoint } from '../qc/js-renderers/neuroglancer-review.js';
 import { renderMetrics, renderMetricsTable } from '../qc/metrics.js';
@@ -167,8 +166,23 @@ describe('js reference actions', () => {
     expect(actions).toEqual([{ name: 'segments', args: '1,2' }, { name: 'goto', args: '1,2,3' }]);
     expect(referenceGroupKey(ref)).toBe(referenceGroupKey(BASE));
     expect(referenceGroupKey('s3://b/x.png')).toBe('s3://b/x.png');
-    expect(referenceActions('s3://b/x.png')).toEqual([]);
+    expect(parseReferenceComponents('s3://b/x.png')[0].js).toBeNull();
     expect(describeJsAction(ref, actions[0])).toBe('Show segments 1,2');
+  });
+
+  it('strips actions per ordered component and preserves the other references', () => {
+    const ref = `${BASE}&action=segments:1;preview.png;${BASE}&action=goto:2,3,4`;
+    const components = parseReferenceComponents(ref);
+    expect(components.map(component => component.groupKey))
+      .toEqual([referenceGroupKey(BASE), 'preview.png', referenceGroupKey(BASE)]);
+    expect(referenceGroupKey(ref)).toBe(`${referenceGroupKey(BASE)};preview.png;${referenceGroupKey(BASE)}`);
+    expect(components.map(component => component.js?.actions ?? [])).toEqual([
+      [{ name: 'segments', args: '1' }],
+      [],
+      [{ name: 'goto', args: '2,3,4' }],
+    ]);
+    expect(referenceGroupKey(`${BASE};preview.png`))
+      .not.toBe(referenceGroupKey(`preview.png;${BASE}`));
   });
 
   it('dispatches to renderer handlers and ignores unknown actions', () => {
@@ -209,6 +223,63 @@ describe('js reference actions', () => {
     target.qcActions.segments = vi.fn();
     buttons[1].click();
     expect(target.qcActions.segments).toHaveBeenCalledWith('2');
+    vi.unstubAllGlobals();
+  });
+
+  it('routes actions to their matching viewer in compound references', () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const metrics = [
+      { name: 'a', reference: `${BASE}&action=segments:1;${BASE}&action=segments:2` },
+      { name: 'b', reference: `${BASE}&action=segments:3;${BASE}&action=segments:4` },
+    ];
+    const root = renderMetrics(metrics, 'b', 'p', 'asset');
+    const media = root.querySelector('.qc-media-multi');
+    const targets = media.qcJsTargets;
+    expect(targets).toHaveLength(2);
+    targets.forEach(target => { target.qcActions.segments = vi.fn(); });
+
+    const buttons = [...root.querySelectorAll('.metric-action-btn')];
+    expect(buttons.map(button => button.textContent)).toEqual([
+      'Show segments 1', 'Show segments 2', 'Show segments 3', 'Show segments 4',
+    ]);
+    buttons[2].click();
+    buttons[3].click();
+    expect(targets[0].qcActions.segments).toHaveBeenCalledWith('3');
+    expect(targets[1].qcActions.segments).toHaveBeenCalledWith('4');
+    expect(targets[0].qcActions.segments).toHaveBeenCalledTimes(1);
+    expect(targets[1].qcActions.segments).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps action targets aligned when a non-js reference comes first', () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const root = renderMetrics([
+      { name: 'a', reference: `preview.png;${BASE}&action=segments:5` },
+    ], 'b', 'p', 'asset');
+    const media = root.querySelector('.qc-media-multi');
+    expect(media.qcJsTargets).toHaveLength(2);
+    expect(media.qcJsTargets[0]).toBeNull();
+    media.qcJsTargets[1].qcActions.segments = vi.fn();
+    root.querySelector('.metric-action-btn').click();
+    expect(media.qcJsTargets[1].qcActions.segments).toHaveBeenCalledWith('5');
+    vi.unstubAllGlobals();
+  });
+
+  it('groups compound references independent of actions and retains per-viewer annotations', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const metrics = [
+      { name: 'a', reference: `${BASE}&action=goto:1,2,3;${BASE}&action=goto:4,5,6` },
+      { name: 'b', reference: `${BASE}&action=goto:7,8,9;${BASE}&action=goto:10,11,12` },
+    ];
+    const root = renderMetrics(metrics, 'b', 'p', 'asset');
+    expect(root.querySelectorAll('details')).toHaveLength(1);
+    await settle();
+    const targets = root.querySelector('.qc-media-multi').qcJsTargets;
+    expect(targets.map(target => reviewLayer(iframeState(target)).annotations.map(point => point.description)))
+      .toEqual([['a · Pending', 'b · Pending'], ['a · Pending', 'b · Pending']]);
     vi.unstubAllGlobals();
   });
 

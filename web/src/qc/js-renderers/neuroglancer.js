@@ -130,7 +130,8 @@ export function neuroglancerFragment(state) {
 export function fitViewToBounds(state, boundsNm, panelPx = 500) {
   const center = [0, 1, 2].map(a => (boundsNm.min[a] + boundsNm.max[a]) / 2 / 1000);
   const extentUm = Math.max(...[0, 1, 2].map(a => boundsNm.max[a] - boundsNm.min[a])) / 1000;
-  state.position = center;
+  const extra = Object.keys(state.dimensions ?? {}).slice(3).map((_, i) => state.position?.[3 + i] ?? 0);
+  state.position = [...center, ...extra];
   state.crossSectionScale = Math.max(extentUm * 1.1 / panelPx, 0.1);
   state.projectionScale = Math.max(extentUm * 1.5, 1);
   return state;
