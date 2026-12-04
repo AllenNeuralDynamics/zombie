@@ -5,7 +5,7 @@
  * @vitest-environment happy-dom
  */
 import { describe, it, expect, vi } from 'vitest';
-import { renderMetrics, renderMetricsTable } from '../qc/metrics.js';
+import { referenceLabel, renderMetrics, renderMetricsTable } from '../qc/metrics.js';
 import { renderMedia } from '../qc/media.js';
 import { buildTreeNodes, isCustomMetric } from '../qc/data.js';
 
@@ -21,6 +21,56 @@ function cardFor(metric) {
   const el = renderMetrics([metric], 'aind-open-data', 'prefix', 'asset');
   return el.querySelector('.qc-metric-card');
 }
+
+describe.each([
+  ['accordion', renderMetrics, '.qc-metric-card'],
+  ['table', renderMetricsTable, '.qc-metrics-table-row'],
+])('%s reference group status ordering', (_view, render, selector) => {
+  const metricWithStatus = (name, status, reference = '') => baseMetric({
+    name,
+    reference,
+    status_history: status ? [{ status }] : [],
+  });
+  const names = element => [...element.querySelectorAll(selector)].map(item => item.dataset.qcStatusMetric);
+
+  it('orders Fail, Pending, Pass and preserves ties without mutating input', () => {
+    const metrics = [
+      metricWithStatus('pass', 'Pass'),
+      metricWithStatus('pending', 'Pending'),
+      metricWithStatus('fail-first', 'Fail'),
+      metricWithStatus('fail-second', 'Fail'),
+      metricWithStatus('missing-status', null),
+    ];
+    const original = [...metrics];
+    expect(names(render(metrics, 'aind-open-data', 'prefix', 'asset')))
+      .toEqual(['fail-first', 'fail-second', 'pending', 'missing-status', 'pass']);
+    expect(metrics).toEqual(original);
+  });
+
+  it('sorts within reference groups without changing reference order', () => {
+    const metrics = [
+      metricWithStatus('first-pass', 'Pass', 'figures/first.png'),
+      metricWithStatus('second-pass', 'Pass', 'figures/second.png'),
+      metricWithStatus('first-fail', 'Fail', 'figures/first.png'),
+      metricWithStatus('second-pending', 'Pending', 'figures/second.png'),
+    ];
+    const element = render(metrics, 'aind-open-data', 'prefix', 'asset');
+    for (const details of element.querySelectorAll('details')) {
+      details.open = true;
+      details.dispatchEvent(new Event('toggle'));
+    }
+    expect(names(element)).toEqual(['first-fail', 'first-pass', 'second-pending', 'second-pass']);
+  });
+
+  it.each([true, false])('uses draft statuses only with editing enabled: %s', enabled => {
+    const metrics = [metricWithStatus('pass', 'Pass'), metricWithStatus('fail', 'Fail')];
+    const element = render(metrics, 'aind-open-data', 'prefix', 'asset', '', {
+      enabled,
+      statusDrafts: { pass: 'Fail', fail: 'Pass' },
+    });
+    expect(names(element)).toEqual(enabled ? ['pass', 'fail'] : ['fail', 'pass']);
+  });
+});
 
 describe('isCustomMetric', () => {
   it('detects dropdown/checkbox/rule dicts', () => {
@@ -251,6 +301,13 @@ describe('table view', () => {
     expect(table.querySelectorAll('.qc-inline-editor-value')).toHaveLength(3);
     expect(table.querySelectorAll('.qc-inline-status')).toHaveLength(3);
     expect(table.querySelector('.qc-reference-link').textContent).toBe('drift.png');
+  });
+
+  it('shortens reference link labels', () => {
+    expect(referenceLabel('js:neuroglancer?image=s3://b/a/i.zarr&skeleton=s3://b/a/skel&action=goto:1,2,3')).toBe('neuroglancer');
+    expect(referenceLabel('https%3A//ephys.allenneuraldynamics.org/%3Fanalyzer_path%3Ds3://b/x')).toBe('ephys.allenneuraldynamics.org');
+    expect(referenceLabel('s3://b/a/skel/')).toBe('skel');
+    expect(referenceLabel('figs/a.png; figs/b.png')).toBe('a.png, b.png');
   });
 
   it('shades failing and pending metric rows', () => {
