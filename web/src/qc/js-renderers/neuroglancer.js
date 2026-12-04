@@ -263,6 +263,7 @@ export function renderNeuroglancer(rawParams, ctx = {}) {
     else iframe.src = `${NG_EMBED_PATH}${fragment}`;
     popout.href = `${NG_PUBLIC_BASE}/${fragment}`;
   };
+  iframe.addEventListener('load', () => show(state));
   const { annotate, ...handlers } = createNeuroglancerActions(state, params, show);
   // Before enrichment `show` is a no-op; the post-enrichment show includes these points.
   wrapper.qcAnnotate = annotate;
