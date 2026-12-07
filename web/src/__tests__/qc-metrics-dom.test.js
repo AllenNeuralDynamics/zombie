@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderMetrics, renderMetricsTable } from '../qc/metrics.js';
 import { renderMedia } from '../qc/media.js';
 import { buildTreeNodes, isCustomMetric } from '../qc/data.js';
+import { buildFiberCcfMetrics } from '../qc/fiber-ccf.js';
 
 const baseMetric = (overrides = {}) => ({
   name: 'm',
@@ -83,6 +84,12 @@ describe('curation dict rendering', () => {
 });
 
 describe('dictionary rendering', () => {
+  it('shows saved fiber CCF coordinates in ML, DV, AP order', () => {
+    const card = cardFor(baseMetric({ name: 'Fiber 0 CCF Location', value: { AP: 250, ML: 25, DV: 125 } }));
+    expect(Array.from(card.querySelectorAll('.qc-value-key'), cell => cell.textContent))
+      .toEqual(['ML', 'DV', 'AP']);
+  });
+
   it('renders scalar dictionaries as tables instead of JSON text', () => {
     const card = cardFor(baseMetric({ value: { quality: 'good', count: 5 } }));
     expect(card.querySelector('.qc-value-table')).toBeTruthy();
@@ -169,15 +176,15 @@ describe('inline editing', () => {
     expect(card.querySelector('.qc-inline-status').disabled).toBe(false);
   });
 
-  it('keeps every field of an unfilled dictionary as the user types, with status open', () => {
+  it('edits newly added fiber CCF coordinates in ML, DV, AP order, with status open', () => {
     const onValue = vi.fn();
-    const empty = { AP: null, ML: null, DV: null };
-    const card = renderMetrics([baseMetric({ name: 'ccf', value: empty, status_history: [{ status: 'Pending' }] })],
+    const [metric] = buildFiberCcfMetrics([{ name: 'Fiber 0' }], '');
+    const card = renderMetrics([baseMetric({ ...metric, status_history: [{ status: 'Pending' }] })],
       'aind-open-data', 'prefix', 'asset', '', {
         enabled: true,
-        editableMetricNames: new Set(['ccf']),
-        valueDrafts: { ccf: JSON.stringify(empty) },
-        statusDrafts: { ccf: 'Pending' },
+        editableMetricNames: new Set([metric.name]),
+        valueDrafts: { [metric.name]: JSON.stringify(metric.value) },
+        statusDrafts: { [metric.name]: 'Pending' },
         onValue,
         onStatus: () => {},
       }).querySelector('.qc-metric-card');
@@ -186,7 +193,7 @@ describe('inline editing', () => {
       inputs[index].value = text;
       inputs[index].dispatchEvent(new Event('input'));
     });
-    expect(JSON.parse(onValue.mock.calls.at(-1)[1])).toEqual({ AP: 25, ML: 125, DV: 250 });
+    expect(JSON.parse(onValue.mock.calls.at(-1)[1])).toEqual({ ML: 25, DV: 125, AP: 250 });
     expect(card.querySelector('.qc-inline-status').disabled).toBe(false);
   });
 

@@ -7,6 +7,7 @@ import {
   valueText,
 } from './edit-model.js';
 import { renderMedia } from './media.js';
+import { FIBER_CCF_TAG } from './fiber-ccf.js';
 import {
   buildEphysCurationUrl,
   isEphysCurationMetric,
@@ -123,8 +124,18 @@ export function statusShadeClass(status) {
   return normalized === 'pass' ? '' : `qc-metric-status-${normalized}`;
 }
 
-function renderObjectTable(val, { excludeReference = false } = {}) {
-  const entries = Object.entries(val).filter(([key]) => !excludeReference || key !== 'reference');
+function dictionaryEntries(value, metric) {
+  const entries = Object.entries(value);
+  if (metric?.tags?.type !== FIBER_CCF_TAG && !/^Fiber \d+ CCF Location$/.test(metric?.name)) return entries;
+  const axes = ['ML', 'DV', 'AP'];
+  return [
+    ...axes.filter(axis => Object.hasOwn(value, axis)).map(axis => [axis, value[axis]]),
+    ...entries.filter(([key]) => !axes.includes(key)),
+  ];
+}
+
+function renderObjectTable(val, { excludeReference = false, metric } = {}) {
+  const entries = dictionaryEntries(val, metric).filter(([key]) => !excludeReference || key !== 'reference');
   if (!entries.length) return document.createTextNode('—');
 
   const listsOnly = entries.every(([, value]) => Array.isArray(value));
@@ -229,7 +240,8 @@ function renderCurationValue(metric, { s3Bucket, s3Prefix, assetName, rawS3Loc }
   return wrap;
 }
 
-function renderValue(val) {
+function renderValue(metric) {
+  const val = metric.value;
   if (val === null || val === undefined) return document.createTextNode('—');
 
   if (typeof val === 'boolean' || typeof val === 'number') {
@@ -262,7 +274,7 @@ function renderValue(val) {
       return renderCustomMetric(val);
     }
 
-    return renderObjectTable(val, { excludeReference: 'reference' in val });
+    return renderObjectTable(val, { excludeReference: 'reference' in val, metric });
   }
 
   return document.createTextNode(String(val));
@@ -314,7 +326,7 @@ function appendFieldError(wrapper, metric, edit) {
 function renderEditableDictionary(metric, edit) {
   const value = draftValue(metric, edit);
   if (!value || typeof value !== 'object' || Array.isArray(value) || isCustomMetric(value)) return null;
-  const entries = Object.entries(value);
+  const entries = dictionaryEntries(value, metric);
   const wrapper = document.createElement('div');
   wrapper.className = 'qc-inline-dictionary-editor';
   wrapper.dataset.qcMetric = metric.name;
@@ -384,7 +396,7 @@ function renderMetricValue(metric, edit, media = {}) {
   }
   if (!editable) {
     const value = document.createElement('div');
-    value.appendChild(renderValue(metric.value));
+    value.appendChild(renderValue(metric));
     return value;
   }
 
