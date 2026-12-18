@@ -3,6 +3,7 @@ import { ROUTES, TRACKED_ROUTES } from '../../build/routes.js';
 
 let trackEvent;
 let createChangeTracker;
+let trackingConfig;
 let stored;
 
 beforeEach(async () => {
@@ -19,7 +20,8 @@ beforeEach(async () => {
     randomUUID: vi.fn(() => `00000000-0000-4000-8000-${String(++serial).padStart(12, '0')}`),
   });
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
-  ({ trackEvent, createChangeTracker } = await import('../lib/tracking.js'));
+  ({ trackEvent, createChangeTracker, TRACKING_CONFIG: trackingConfig } = await import('../lib/tracking.js'));
+  trackingConfig.enabled = true;
 });
 
 afterEach(() => {
@@ -28,6 +30,17 @@ afterEach(() => {
 });
 
 describe('browser tracking', () => {
+  it('defaults to disabled and creates no identifier or requests when disabled', async () => {
+    vi.resetModules();
+    const tracking = await import('../lib/tracking.js');
+    expect(tracking.TRACKING_CONFIG.enabled).toBe(false);
+    tracking.trackEvent('Page opened');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(localStorage.getItem).not.toHaveBeenCalled();
+    expect(localStorage.setItem).not.toHaveBeenCalled();
+    expect(crypto.randomUUID).not.toHaveBeenCalled();
+  });
+
   it('tracks exactly search, view, and the seven platform pages, including HTML aliases', () => {
     expect(TRACKED_ROUTES).toEqual([
       '/search', '/view', '/smartspim', '/exaspim', '/fiber_photometry',
@@ -55,7 +68,8 @@ describe('browser tracking', () => {
     trackEvent('Page opened');
     const first = JSON.parse(fetch.mock.lastCall[1].body).browser_id;
     vi.resetModules();
-    ({ trackEvent } = await import('../lib/tracking.js'));
+    ({ trackEvent, TRACKING_CONFIG: trackingConfig } = await import('../lib/tracking.js'));
+    trackingConfig.enabled = true;
     window.location.pathname = '/view';
     trackEvent('Page opened');
     expect(JSON.parse(fetch.mock.lastCall[1].body).browser_id).toBe(first);

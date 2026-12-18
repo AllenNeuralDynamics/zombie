@@ -57,9 +57,17 @@ Use CloudWatch Logs Insights on the deployed task's log group:
 ```text
 fields @timestamp, message, page, browser_id, subject_id, result_count, bot_signals
 | filter software_name = "zombie"
-| filter bot_suspected = false
+| filter bot_suspected = 0
 | sort @timestamp desc
 | limit 50
 ```
 
-Omit the bot filter when inspecting automation or synthetic smoke-test events.
+CloudWatch discovers JSON boolean fields as numeric 0/1 for these logs; use `bot_suspected = 0` to include human traffic. Omit the bot filter when inspecting automation or synthetic smoke-test events.
+
+## Local production dashboard
+
+The standalone viewer is in `tools/logging-dashboard/`, outside the portal build and Docker image. Start it from the repository root with `switch prod`, then `python3 tools/logging-dashboard/access_logs.py`. It serves `http://127.0.0.1:8787/`, verifies production account `467914378000`, and reads `/ecs/AindDataPortalAppTD` in `us-west-2` through the inherited AWS profile. AWS credentials stay server-side.
+
+The viewer uses bounded, newest-first Logs Insights queries with timeframe, activity, and bot filters. Its Log time column uses CloudWatch `@timestamp` in the browser’s local timezone; Details retains both `cloudwatch_timestamp` and the application `timestamp`. Refresh is manual. The latest-200 table is separate from the page-open analytics dataset (up to 10,000 events, with a visible truncation warning). Stats apply to the selected window; returning sessions require at least 30 minutes of inactivity, and average return time measures that inactive gap. Observable Plot renders separate stacked time-bin charts for `/search` and `/view`; UUID colors are consistent, legends are hidden, and hover or keyboard focus highlights matching UUIDs red across all plots while muting others. The local server bundles charts at startup with Node/esbuild from the existing `web/node_modules` dependencies. The default window is seven days, and plots appear above the recent-access table. The daily unique-visitor histogram always covers today and the previous six local calendar days, counts each UUID once per day, and participates in linked UUID highlighting even when the selected table window is shorter.
+
+Run its tests with `python -m unittest discover -s tools/logging-dashboard` and `node --test tools/logging-dashboard/*.test.mjs`; the DOM test uses the existing `web/node_modules/happy-dom` dependency. Keep this viewer out of the route manifest and deployment configuration.

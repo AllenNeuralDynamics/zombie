@@ -1,5 +1,7 @@
 import { TRACKED_ROUTES } from '../../build/routes.js';
 
+export const TRACKING_CONFIG = { enabled: false };
+
 const STORAGE_KEY = 'zombie.browser_id.v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 let fallbackId;
@@ -17,6 +19,7 @@ function browserId() {
 }
 
 export function trackEvent(message, fields = {}) {
+  if (!TRACKING_CONFIG.enabled) return;
   try {
     const page = window.location.pathname.replace(/\.html$/, '').replace(/\/$/, '');
     if (!TRACKED_ROUTES.includes(page)) return;
