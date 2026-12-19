@@ -9,6 +9,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import {
+  fetchMetadata,
   validateAcorn,
   parseCacheRegistryJson,
   s3PathToHttps,
@@ -469,4 +470,36 @@ describe('sanitizeErrorMessage', () => {
   it('leaves plain messages without URLs unchanged', () => {
     expect(sanitizeErrorMessage('plain error message')).toBe('plain error message');
   });
+});
+
+it('projects eager asset columns while preserving timestamp casts', async () => {
+  const coord = { exec: vi.fn() };
+  await registerEagerTables(coord, { acorns: [METADATA_ACORN] }, {
+    assetColumns: ['name', 'acquisition_start_time'],
+  });
+  expect(coord.exec.mock.calls[0][0]).toContain('SELECT "name", CAST("acquisition_start_time" AS TIMESTAMPTZ) AS "acquisition_start_time" FROM');
+});
+
+it.each([true, false])('uses only current registry fragments with snapshot available=%s', async available => {
+  const key = 'data-asset-cache/v/cache_registry/asset_basics.json';
+  const other = key.replace('asset_basics', 'other');
+  const fetcher = vi.fn(async url => {
+    if (url === 'versions') return Response.json(['v']);
+    if (url.includes('list-type')) return new Response(
+      [key, other].map(k => `<Contents><Key>${k}</Key><ETag>&quot;current&quot;</ETag></Contents>`).join(''),
+    );
+    if (url.endsWith('registry_snapshot.json')) return available ? Response.json({
+      [key]: { etag: 'current', table: METADATA_ACORN },
+      [other]: { etag: 'old', table: METADATA_ACORN },
+    }) : new Response(null, { status: 404 });
+    return Response.json(url.endsWith(key) ? METADATA_ACORN : { ...METADATA_ACORN, name: 'other' });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    const metadata = await fetchMetadata('versions');
+    expect(metadata.acorns.map(a => a.name)).toEqual(['asset_basics', 'other']);
+    expect(fetcher).toHaveBeenCalledTimes(available ? 4 : 5);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

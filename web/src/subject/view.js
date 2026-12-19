@@ -12,7 +12,8 @@
  *   organizeSubjectData(records, subjectId) — Record organiser (exported for testing).
  */
 
-import { buildAssetsTable, fetchAssetsWithSources } from '../lib/assets-table.js';
+import { buildAssetsTable } from '../lib/assets-table.js';
+import { fetchSubjectAssets } from '../combined/cache.js';
 import { queryDocDb } from '../lib/docdb.js';
 import { fetchAllSubjectIds } from '../lib/metadata.js';
 import { escHtml } from '../lib/utils.js';
@@ -218,7 +219,7 @@ export function createSubjectView(opts = {}) {
   const datalist = selectorEl.querySelector('datalist');
 
   if (coordinator) {
-    fetchAllSubjectIds(coordinator).then((ids) => {
+    fetchAllSubjectIds(coordinator, opts.indexed).then((ids) => {
       for (const id of ids) {
         const opt = document.createElement('option');
         opt.value = id;
@@ -231,6 +232,10 @@ export function createSubjectView(opts = {}) {
   if (initialId) input.value = initialId;
 
   // ── Sync input → URL → content ────────────────────────────────────────────
+  const loadOptions = {
+    onSubjectLoaded, onAcquisitionSelect, selectedUnitId, onUnitSelect,
+    onTimelineSelect, onSurgeryTabSelect, root, indexed: opts.indexed,
+  };
   let loadAbortController = null;
 
   function handleSubjectChange() {
@@ -256,9 +261,7 @@ export function createSubjectView(opts = {}) {
     }
     if (loadAbortController) loadAbortController.abort();
     loadAbortController = new AbortController();
-    _loadSubject(contentEl, newId, coordinator, loadAbortController.signal, {
-      onSubjectLoaded, onAcquisitionSelect, selectedUnitId, onUnitSelect, onTimelineSelect, onSurgeryTabSelect, root,
-    });
+    _loadSubject(contentEl, newId, coordinator, loadAbortController.signal, loadOptions);
   }
 
   input.addEventListener('change', handleSubjectChange);
@@ -270,14 +273,14 @@ export function createSubjectView(opts = {}) {
   });
 
   // ── Initial load ──────────────────────────────────────────────────────────
-  loadAbortController = new AbortController();
+  loadAbortController = opts.controller ?? new AbortController();
   if (initialAcquisition) root._pendingAcquisition = initialAcquisition;
   if (!initialAcquisition && initialSurgery) {
     root._pendingSurgery = initialSurgery;
     root._pendingSurgeryTab = initialSurgeryTab;
   }
   _loadSubject(contentEl, initialId, coordinator, loadAbortController.signal, {
-    onSubjectLoaded, onAcquisitionSelect, selectedUnitId, onUnitSelect, onTimelineSelect, onSurgeryTabSelect, root,
+    ...loadOptions, initialRecords: opts.initialRecords,
   });
 
   // Imperative API for the combined view: load a subject programmatically,
@@ -295,9 +298,7 @@ export function createSubjectView(opts = {}) {
     root._pendingSurgeryTab = null;
     if (loadAbortController) loadAbortController.abort();
     loadAbortController = new AbortController();
-    _loadSubject(contentEl, id ?? '', coordinator, loadAbortController.signal, {
-      onSubjectLoaded, onAcquisitionSelect, selectedUnitId, onUnitSelect, onTimelineSelect, onSurgeryTabSelect, root,
-    });
+    _loadSubject(contentEl, id ?? '', coordinator, loadAbortController.signal, loadOptions);
   };
 
   return root;
@@ -310,7 +311,7 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
   onSurgeryTabSelect = null,
   selectedUnitId = null,
   onUnitSelect = null,
-  root = null,
+  root = null, indexed = false, initialRecords = null,
 } = {}) {
   const currentSelectedUnitId = () => {
     if (!onUnitSelect) return selectedUnitId;
@@ -337,12 +338,29 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
   contentEl.appendChild(loadingEl);
 
   try {
-    // Query DocDB for all records matching this subject
-    const records = await queryDocDb({ 'subject.subject_id': subjectId }, { signal });
+    const assetsSection = document.createElement('div');
+    assetsSection.className = 'subject-assets-section';
+    assetsSection.innerHTML = '<h3>Assets</h3><p class="subject-loading">Loading assets…</p>';
+    let hasProceduresFallback = false;
+    const assetsPromise = coordinator && fetchSubjectAssets(coordinator, subjectId, indexed, signal)
+      .then(result => {
+        if (signal.aborted || hasProceduresFallback) return;
+        const tableEl = buildAssetsTable(result.assets, result.sourceMap);
+        assetsSection.innerHTML = '<h3>Assets</h3>';
+        assetsSection.appendChild(tableEl);
+        contentEl.appendChild(assetsSection);
+        return { ...result, tableEl };
+      })
+      .catch(error => {
+        if (signal.aborted || hasProceduresFallback) return;
+        _renderAssetsError(assetsSection, error);
+        contentEl.appendChild(assetsSection);
+      });
+    const records = await (initialRecords ?? queryDocDb({ 'subject.subject_id': subjectId }, { signal }));
+    if (signal.aborted) return;
     console.debug('[SubjectView] queryDocDb returned', records.length, 'records for', subjectId, 'aborted:', signal?.aborted);
 
     let bundle;
-    let hasProceduresFallback = false;
 
     if (!records.length) {
       loadingEl.className = 'loading-message';
@@ -378,6 +396,7 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
         assetSources: new Map(),
       };
       hasProceduresFallback = true;
+      assetsSection.innerHTML = '<h3>Assets</h3><p class="detail-placeholder">Asset data unavailable (procedures-only fallback).</p>';
     } else {
       bundle = organizeSubjectData(records, subjectId);
     }
@@ -407,12 +426,6 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
     const detailContainer = document.createElement('div');
     detailContainer.className = 'subject-detail-container';
     detailSection.appendChild(detailContainer);
-
-    const assetsSection = document.createElement('div');
-    assetsSection.className = 'subject-assets-section';
-    assetsSection.innerHTML = hasProceduresFallback
-      ? '<h3>Assets</h3><p class="detail-placeholder">Asset data unavailable (procedures-only fallback).</p>'
-      : '<h3>Assets</h3><p class="subject-loading">Loading assets\u2026</p>';
 
     // Render the initial placeholder
     renderEventDetail(null, detailContainer);
@@ -503,11 +516,13 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
     contentEl.appendChild(detailSection);
     contentEl.appendChild(assetsSection);
 
-    // Async: fetch DuckDB asset data (projects + grouped assets table)
+    // Enrich the timeline once both requests have finished.
     if (!hasProceduresFallback && coordinator) {
-      _fetchAndRenderAssets(coordinator, subjectId, infoEl, assetsSection, bundle.subject).then((result) => {
-        if (!result) return;
-        const { tableEl, assets, sourceMap } = result;
+      assetsPromise.then(result => {
+        if (signal.aborted || !result) return;
+        const { assets, sourceMap, tableEl } = result;
+        const projects = [...new Set(assets.map(a => a.project_name).filter(Boolean))].sort();
+        infoEl.innerHTML = generateInfoHtml(bundle.subject, projects);
         assetsTableEl = tableEl;
         if (pendingHighlight) assetsTableEl.goToAsset?.(pendingHighlight);
         // Report the most-recent asset's project to the combined view so it can
@@ -537,6 +552,7 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
           if (timelineSvg.selectAcquisition?.(pendingHighlight)) pendingHighlight = null;
         }
       }).catch((err) => {
+        if (signal.aborted) return;
         console.error('[SubjectView] Asset fetch failed:', err);
         _renderAssetsError(assetsSection, err);
       });
@@ -553,30 +569,8 @@ async function _loadSubject(contentEl, subjectId, coordinator, signal, {
     loadingEl.replaceWith(_errorEl(`Failed to load data: ${err.message}`));
   }
   } finally {
-    contentEl.style.minHeight = '';
+    if (!signal.aborted) contentEl.style.minHeight = '';
   }
-}
-
-async function _fetchAndRenderAssets(coordinator, subjectId, infoEl, assetsSection, subject) {
-  const safeId = subjectId.replace(/'/g, "''");
-  let assets = [];
-  let sourceMap = null;
-
-  try {
-    ({ assets, sourceMap } = await fetchAssetsWithSources(coordinator, `subject_id = '${safeId}'`));
-  } catch (err) {
-    _renderAssetsError(assetsSection, err);
-    return null;
-  }
-
-  // Update subject info card with project names
-  const projects = [...new Set(assets.map((r) => r.project_name).filter(Boolean))].sort();
-  infoEl.innerHTML = generateInfoHtml(subject, projects);
-
-  assetsSection.innerHTML = '<h3>Assets</h3>';
-  const tableEl = buildAssetsTable(assets, sourceMap);
-  assetsSection.appendChild(tableEl);
-  return { tableEl, assets, sourceMap };
 }
 
 function _renderAssetsError(container, err) {

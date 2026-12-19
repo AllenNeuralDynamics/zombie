@@ -13,7 +13,7 @@
  *   acquisition.acquisition_type, acquisition.acquisition_start_time
  */
 
-import { escHtml, uniqueValues } from '../lib/utils.js';
+import { escHtml } from '../lib/utils.js';
 import { CONTRIBUTIONS_API_BASE } from '../constants.js';
 
 const PORTAL_BASE = CONTRIBUTIONS_API_BASE;
@@ -43,11 +43,11 @@ function _writeCookie(name, value) {
 /**
  * Build the query builder collapsible section.
  *
- * @param {object[]} allRows - All rows from asset_basics (already loaded).
+ * @param {Function} unique - Distinct values for a column.
  * @param {(names: string[] | null) => void} onFilter
  * @returns {HTMLElement}
  */
-export function buildQueryBuilder(allRows, onFilter) {
+export function buildQueryBuilder(unique, onFilter) {
   let collapsed = _readCookie(COOKIE_NAME) !== '0'; // default collapsed
 
   const section = document.createElement('div');
@@ -80,10 +80,10 @@ export function buildQueryBuilder(allRows, onFilter) {
   });
 
   // ── Unique values for selectors ───────────────────────────────────────────
-  const projects   = uniqueValues(allRows, 'project_name');
-  const modalities = uniqueValues(allRows, 'modalities', { split: ',' });
-  const dataLevels = uniqueValues(allRows, 'data_level');
-  const acqTypes   = uniqueValues(allRows, 'acquisition_type');
+  const projects   = unique('project_name');
+  const modalities = unique('modalities');
+  const dataLevels = unique('data_level');
+  const acqTypes   = unique('acquisition_type');
 
   // ── LEFT panel: form controls + run/clear ─────────────────────────────────
   const left = document.createElement('div');

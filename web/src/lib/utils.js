@@ -95,10 +95,16 @@ export function sortRows(rows, col, dir) {
  * @returns {string[]}
  */
 export function uniqueValues(rows, col, { split = null, limit = Infinity } = {}) {
+  function* values() {
+    for (const row of rows) yield row[col];
+  }
+  return uniqueColumnValues(values(), { split, limit });
+}
+
+export function uniqueColumnValues(values, { split = null, limit = Infinity } = {}) {
   const seen = new Set();
   if (limit <= 0) return [];
-  for (const row of rows) {
-    const v = row[col];
+  for (const v of values) {
     if (v == null || v === '') continue;
     if (Array.isArray(v)) {
       for (const item of v) {
@@ -119,6 +125,11 @@ export function uniqueValues(rows, col, { split = null, limit = Infinity } = {})
   return Array.from(seen).sort();
 }
 
+export function filterText(raw) {
+  const value = raw instanceof Date ? formatDatetime(raw) : raw;
+  return (Array.isArray(value) ? value.join(', ') : String(value ?? '')).toLowerCase();
+}
+
 /**
  * Apply per-column filters to a row array. Text filters use case-insensitive substring match.
  * Array-valued cells are joined with ', ' before matching.
@@ -131,13 +142,7 @@ export function filterRows(rows, filters) {
   if (entries.length === 0) return rows;
   return rows.filter((row) =>
     entries.every(([col, val]) => {
-      const raw = row[col];
-      // Arrow returns timestamp columns as Date objects. Match the same UTC
-      // representation used by renderAssetRow instead of Date#toString(),
-      // which does not contain the searchable YYYY-MM-DD form.
-      const value = raw instanceof Date ? formatDatetime(raw) : raw;
-      const cell = (Array.isArray(value) ? value.join(', ') : String(value ?? '')).toLowerCase();
-      return cell.includes(val.toLowerCase());
+      return filterText(row[col]).includes(val.toLowerCase());
     }),
   );
 }

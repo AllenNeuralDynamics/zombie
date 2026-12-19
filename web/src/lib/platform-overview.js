@@ -22,6 +22,17 @@ import { createTimeToQcDropdown } from './platform-overview/time-to-qc.js';
 import { createProcessingStatusDropdown } from './platform-overview/processing-status.js';
 import { createSettingsModal } from './platform-overview/settings-modal.js';
 
+// Include the shared dropdowns even when initially collapsed.
+export const overviewColumns = [
+  'name', 'project_name', 'modalities', 'data_level', 'acquisition_type',
+  'acquisition_start_time', 'acquisition_end_time', 'instrument_id',
+  'instrument_id_normalized', 'experimenters_normalized',
+];
+
+export const imagingColumns = [
+  ...overviewColumns, 'subject_id', 'genotype', 'location', 'code_ocean', 'investigators_normalized',
+];
+
 /**
  * Create the full platform overview section.
  *

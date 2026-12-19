@@ -3,29 +3,35 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/registry.js', () => ({ ensureTable: vi.fn().mockResolvedValue() }));
 vi.mock('../lib/charts.js', () => ({ buildInteractiveModalityHistogram: vi.fn(() => null) }));
-vi.mock('../lib/arrow.js', () => ({ queryRows: vi.fn() }));
 vi.mock('../assets/query-builder.js', () => ({
   buildQueryBuilder: vi.fn(() => document.createElement('div')),
 }));
 
-import { queryRows } from '../lib/arrow.js';
+import { TRACKING_CONFIG } from '../lib/tracking.js';
 import { createAssetsView } from '../assets/view.js';
 
 afterEach(() => {
+  TRACKING_CONFIG.enabled = false;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
 it('logs settled filter changes with counts but no filter values, excluding sort changes', async () => {
+  TRACKING_CONFIG.enabled = true;
   vi.useFakeTimers();
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }));
   window.history.replaceState({}, '', '/search');
-  queryRows.mockResolvedValue([
+  const rows = [
     { name: 'asset-a', subject_id: '111', acquisition_start_time: '2026-01-01' },
     { name: 'asset-b', subject_id: '222', acquisition_start_time: '2026-01-02' },
-  ]);
-  const coord = { query: vi.fn().mockResolvedValue({ get: () => ({}), schema: { fields: [] }, numRows: 0 }) };
+  ];
+  const coord = { query: async sql => sql.includes('ORDER BY acquisition_start_time') ? {
+    numRows: rows.length, get: i => rows[i], getChild: key => ({
+      [Symbol.iterator]: () => rows.map(row => row[key]).values(),
+      toArray: () => rows.map(row => row[key]),
+    }),
+  } : { get: () => ({}), schema: { fields: [] }, numRows: 0 } };
   const view = createAssetsView(coord);
   document.body.appendChild(view);
   await vi.advanceTimersByTimeAsync(0);

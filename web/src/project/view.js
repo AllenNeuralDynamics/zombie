@@ -8,7 +8,7 @@
  *   3. Grouped assets table at the bottom (shared with subject page).
  */
 
-import { arrowTableToRows } from '../lib/arrow.js';
+import { arrowTableToRows, queryRows } from '../lib/arrow.js';
 import { buildAssetsTable, fetchAssetsWithSources } from '../lib/assets-table.js';
 import { buildModalityHistogram } from '../lib/charts.js';
 import { createForagingSessionDetail } from '../lib/behaviors/dynamic-foraging.js';
@@ -122,7 +122,7 @@ export function createProjectView(opts = {}) {
   // Populate project list
   if (coordinator) {
     coordinator.query(
-      `SELECT DISTINCT project_name FROM asset_basics WHERE project_name IS NOT NULL ORDER BY 1`,
+      `SELECT DISTINCT project_name FROM ${opts.indexed ? 'asset_locator' : 'asset_basics'} WHERE project_name IS NOT NULL ORDER BY 1`,
     ).then((result) => {
       for (const row of arrowTableToRows(result)) {
         const opt = document.createElement('option');
@@ -258,13 +258,18 @@ async function _loadProject(contentEl, projectName, coordinator, windowStart, si
   const safeProject = projectName.replace(/'/g, "''");
 
   try {
-    // Fetch raw assets for the timeline
-    const { assets: rawAssets } = await fetchAssetsWithSources(
-      coordinator,
-      `project_name = '${safeProject}' AND (data_level IS NULL OR data_level != 'derived')`,
-    );
+    const where = `project_name = '${safeProject}'`;
+    // Embedded projects only show a timeline and counts. The subject owns the asset table.
+    const { assets: allAssets, sourceMap } = onSubjectClick
+      ? { assets: await queryRows(coordinator, `
+          SELECT name, subject_id, acquisition_start_time::VARCHAR AS acquisition_start_time,
+                 modalities, data_level, acquisition_type
+          FROM asset_basics WHERE ${where}
+          ORDER BY asset_basics.acquisition_start_time DESC NULLS LAST`) }
+      : await fetchAssetsWithSources(coordinator, where);
     if (signal?.aborted) return;
 
+    const rawAssets = allAssets.filter(asset => asset.data_level !== 'derived');
     onAssetsLoaded?.(rawAssets);
 
     if (!windowStart) {
@@ -283,13 +288,6 @@ async function _loadProject(contentEl, projectName, coordinator, windowStart, si
       }
     }
     const windowEnd = addDays(windowStart, numDays);
-
-    // Fetch all assets (raw + derived) for the table
-    const { assets: allAssets, sourceMap } = await fetchAssetsWithSources(
-      coordinator,
-      `project_name = '${safeProject}'`,
-    );
-    if (signal?.aborted) return;
 
     const curriculumMap = new Map();
     try {

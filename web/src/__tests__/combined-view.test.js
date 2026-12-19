@@ -35,7 +35,7 @@ vi.mock('../lib/tracking.js', () => ({
 import { queryRows } from '../lib/arrow.js';
 import { createProjectView } from '../project/view.js';
 import { createSubjectView } from '../subject/view.js';
-import { createCombinedView } from '../combined/view.js';
+import { createCombinedView, resolveAssetContext } from '../combined/view.js';
 import { createChangeTracker } from '../lib/tracking.js';
 
 function flushPromises() {
@@ -196,4 +196,11 @@ describe('createCombinedView — project name from an asset deep link', () => {
     expect(detailText(projectSection(root))).toBe('');
     expect(projectSection(root).open).toBe(false);
   });
+});
+
+it('checks the full inventory when an asset is missing from the locator', async () => {
+  queryRows.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce([{ subject_id: '42', project_name: 'P' }]);
+  expect(await resolveAssetContext({}, 'asset', true)).toEqual({ subjectId: '42', projectName: 'P' });
+  expect(queryRows.mock.calls[0][1]).toContain('FROM asset_locator');
+  expect(queryRows.mock.calls[1][1]).toContain('FROM asset_basics');
 });

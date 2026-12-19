@@ -9,7 +9,7 @@
  */
 
 import { escHtml, formatDatetime, sortRows, uniqueValues, filterRows, PAGE_SIZE, SELECT_THRESHOLD } from '../lib/utils.js';
-import { queryRows } from '../lib/arrow.js';
+import { createSearchIndex } from './search-index.js';
 import { buildInteractiveModalityHistogram } from '../lib/charts.js';
 import { ensureTable } from '../lib/registry.js';
 import { buildQueryBuilder } from './query-builder.js';
@@ -344,17 +344,17 @@ export function createAssetsView(coord) {
   // Query builder placeholder — inserted once rows are loaded
   let queryBuilderEl = null;
 
-  queryRows(coord, sql)
+  coord.query(sql)
     .then((rows) => {
       loadingEl.remove();
-      buildTable(rows, settingsBtn);
+      buildTable(createSearchIndex(rows), settingsBtn);
     })
     .catch((err) => {
       loadingEl.textContent = `Failed to load assets: ${err?.message ?? err}`;
       loadingEl.className = 'loading-message error';
     });
 
-  function buildTable(allRows, settingsBtn) {
+  function buildTable(index, settingsBtn) {
     let sortCol = 'acquisition_start_time';
     let sortDir = 'desc';
     let visibleColumns = [...DEFAULT_DISPLAY_COLUMNS, 'links'];
@@ -363,7 +363,7 @@ export function createAssetsView(coord) {
     let queryFilterNames = null; // Set by query builder: array of asset names or null
 
     // Insert query builder before the table
-    queryBuilderEl = buildQueryBuilder(allRows, (names) => {
+    queryBuilderEl = buildQueryBuilder(index.unique, (names) => {
       queryFilterNames = names;
       page = 0;
       refresh();
@@ -378,7 +378,7 @@ export function createAssetsView(coord) {
 
     const uniques = {};
     for (const col of ALL_AVAILABLE_COLUMNS) {
-      uniques[col] = uniqueValues(allRows, col, { split: col === 'modalities' ? ',' : null, limit: SELECT_THRESHOLD + 1 });
+      uniques[col] = index.unique(col, SELECT_THRESHOLD + 1);
     }
 
     const useSelect = {};
@@ -466,6 +466,31 @@ export function createAssetsView(coord) {
 
     let settingsModalOpen = false;
 
+    thead.addEventListener('click', (e) => {
+      if (!e.target.closest('.col-label')) return;
+      const th = e.target.closest('th.sortable');
+      if (!th) return;
+      const col = th.dataset.col;
+      if (sortCol === col) {
+        sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        sortCol = col;
+        sortDir = 'asc';
+      }
+      page = 0;
+      refresh();
+    });
+
+    function onFilter(e) {
+      const el = e.target.closest('.col-filter');
+      if (!el || filters[el.dataset.col] === el.value) return;
+      filters[el.dataset.col] = el.value;
+      page = 0;
+      refresh();
+    }
+    thead.addEventListener('input', onFilter);
+    thead.addEventListener('change', onFilter);
+
     function renderHeader() {
       const headerRowHtml = visibleColumns.map((col) => {
         const label = COLUMN_LABELS[col] ?? col;
@@ -485,36 +510,6 @@ export function createAssetsView(coord) {
       }).join('');
 
       thead.innerHTML = `<tr>${headerRowHtml}</tr>`;
-
-      thead.addEventListener('click', (e) => {
-        if (!e.target.closest('.col-label')) return;
-        const th = e.target.closest('th.sortable');
-        if (!th) return;
-        const col = th.dataset.col;
-        if (sortCol === col) {
-          sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-        } else {
-          sortCol = col;
-          sortDir = 'asc';
-        }
-        page = 0;
-        refresh();
-      });
-
-      thead.addEventListener('input', (e) => {
-        const el = e.target.closest('.col-filter');
-        if (!el) return;
-        filters[el.dataset.col] = el.value;
-        page = 0;
-        refresh();
-      });
-      thead.addEventListener('change', (e) => {
-        const el = e.target.closest('.col-filter');
-        if (!el) return;
-        filters[el.dataset.col] = el.value;
-        page = 0;
-        refresh();
-      });
 
       restoreFilterInputs();
       updateSortIndicators();
@@ -537,21 +532,9 @@ export function createAssetsView(coord) {
       });
     }
 
-    function visibleRows() {
-      let base = allRows;
-      // Apply query builder name filter first
-      if (queryFilterNames) {
-        const nameSet = new Set(queryFilterNames);
-        base = base.filter((row) => nameSet.has(row.name));
-      }
-      const filtered = filterRows(base, filters);
-      const sorted = sortRows(filtered, sortCol, sortDir);
-      return sorted;
-    }
-
     function refresh() {
       writeToUrl();
-      const rows = visibleRows();
+      const rows = index.matches(filters, queryFilterNames, sortCol, sortDir);
       trackFilters(JSON.stringify([filters, queryFilterNames]), {
         filter_fields: Object.keys(filters).filter((key) => filters[key]),
         query_builder: queryFilterNames !== null,
@@ -561,7 +544,7 @@ export function createAssetsView(coord) {
       if (page >= totalPages) page = totalPages - 1;
 
       const pageRows = rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
-      tbody.innerHTML = pageRows.map((row) => renderAssetRow(row, visibleColumns)).join('');
+      tbody.innerHTML = pageRows.map((i) => renderAssetRow(index.row(i), visibleColumns)).join('');
 
       const start = rows.length === 0 ? 0 : page * PAGE_SIZE + 1;
       const end = Math.min((page + 1) * PAGE_SIZE, rows.length);
