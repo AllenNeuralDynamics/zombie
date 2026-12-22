@@ -284,7 +284,13 @@ export function renderNeuroglancer(rawParams, ctx = {}) {
     if (showAtlas) addAtlasLayer(state, colors.value);
     ready = true;
     show(state);
-    for (const run of pending.splice(0)) run();
+    for (const run of pending.splice(0)) {
+      try {
+        run();
+      } catch (error) {
+        console.error('js reference action failed', error);
+      }
+    }
   });
   iframe.setAttribute('allowfullscreen', '');
   const actions = document.createElement('div');
