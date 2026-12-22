@@ -30,6 +30,11 @@ re-renders cause visible DOM flicker.
   helper text, tooltips, `title` attributes, or descriptions to every element
   just because it was created.
 
+## Logging
+
+Before adding or modifying usage tracking, browser UUIDs, bot labels, or
+structured log delivery, read the [logging skill](.agents/skills/zombie-logging/SKILL.md).
+
 ## How Data Works
 
 `web/src/lib/bootstrap.js:bootstrap(createView, opts)` is the standard page

@@ -14,6 +14,7 @@ import { fetchMetadata, registerEagerTables, RequiredTablesError, getResolvedVer
 import { setMetadata } from './registry.js';
 import { VERSIONS_URL } from '../constants.js';
 import { buildTableLoadErrorBox, buildTableLoadWarningBox } from './table-load-error.js';
+import { trackEvent } from './tracking.js';
 
 /**
  * Connect DuckDB, fetch metadata, register tables, then call the view factory.
@@ -29,13 +30,16 @@ import { buildTableLoadErrorBox, buildTableLoadWarningBox } from './table-load-e
  *   always block the page with a table-load error, regardless of `graceful`.
  * @param {string[]} [opts.requiredTables=['asset_basics']] - Tables that must
  *   register successfully or the page will show a blocking error.
+ * @param {Function} [opts.registerTables] - Page-specific eager table registration.
+ * @param {string[]} [opts.assetColumns] - Columns needed from asset_basics.
  * @param {string[]} [opts.optionalTables=[]] - Tables that may fail without
  *   blocking the page; failures are shown as a dismissible warning.
  */
-export async function bootstrap(createView, { graceful = false, requiredTables = ['asset_basics'], optionalTables = [] } = {}) {
+export async function bootstrap(createView, { graceful = false, requiredTables = ['asset_basics'], optionalTables = [], assetColumns, registerTables = registerEagerTables } = {}) {
   const loadingEl = document.getElementById('loading-message');
   const app = document.getElementById('app');
   if (!app) return;
+  trackEvent('Page opened');
 
   // The loading element already renders a spinning circle via CSS (::before).
   // We only update its text label as tables come online — never replace the
@@ -62,23 +66,19 @@ export async function bootstrap(createView, { graceful = false, requiredTables =
   let optionalFailures = [];
 
   try {
-    // Kick off the DuckDB-WASM engine download (@uwdata/vgplot, ~600 KB)
-    // immediately, but dynamically so it never enters the page's eager bundle.
-    // It downloads in parallel with the (tiny) metadata registry HTTP fetch
-    // below instead of blocking initial parse as a static import.
-    const vgPromise = import('@uwdata/vgplot');
-
-    // Fetch + parse the metadata registry over plain HTTP — no DuckDB needed.
-    metadata = await fetchMetadata(VERSIONS_URL, { onProgress });
+    // The WASM connector initializes its worker lazily on the first connection.
+    const engine = import('@uwdata/vgplot').then(async ({ coordinator, wasmConnector }) => {
+      const connector = wasmConnector();
+      await connector.getConnection();
+      const instance = coordinator();
+      instance.databaseConnector(connector);
+      return instance;
+    });
+    [coord, metadata] = await Promise.all([engine, fetchMetadata(VERSIONS_URL, { onProgress })]);
     setMetadata(metadata);
-
-    // Now wire up the coordinator (vgPromise has been downloading meanwhile)
-    // and register the eager startup tables before the view mounts, preserving
-    // the original ordering so on-mount queries still find their tables.
-    const { coordinator, wasmConnector } = await vgPromise;
-    coordinator().databaseConnector(wasmConnector());
-    coord = coordinator();
-    const registration = await registerEagerTables(coord, metadata, { onProgress, requiredTables, optionalTables });
+    const registration = await registerTables(coord, metadata, {
+      onProgress, requiredTables, optionalTables, assetColumns,
+    });
     optionalFailures = registration.failures.filter((f) => !f.required);
     if (loadingEl) loadingEl.remove();
   } catch (err) {

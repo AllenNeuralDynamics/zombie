@@ -186,6 +186,10 @@ export const ROUTES = [
   page({ route: '/tables', html: 'tables.html', inputKey: 'tables' }),
 ];
 
+export const TRACKED_ROUTES = ROUTES.filter(({ route, nav }) =>
+  route === '/search' || route === '/view' || nav?.group === 'platforms',
+).map(({ route }) => route);
+
 function assertUnique(field) {
   const seen = new Map();
   for (const r of ROUTES) {

@@ -185,3 +185,26 @@ describe('organizeSubjectData — unique procedures', () => {
     expect(bundle.procedures.subject_procedures).toHaveLength(2);
   });
 });
+
+it('shows cached assets while metadata is pending and ignores late metadata after navigation', async () => {
+  let resolveRecords;
+  const initialRecords = new Promise(resolve => { resolveRecords = resolve; });
+  fetchAllSubjectIds.mockResolvedValue([]);
+  const cache = await import('../combined/cache.js');
+  const read = vi.spyOn(cache, 'fetchSubjectAssets').mockResolvedValue({
+    assets: [{ name: 'cached-42', subject_id: '42' }], sourceMap: {},
+  });
+  try {
+    const view = createSubjectView({ subjectId: '42', coordinator: {}, initialRecords });
+    await flushPromises();
+    expect(view.querySelector('.subject-assets-table')?.textContent).toContain('cached-42');
+    expect(view.querySelector('.subject-timeline-section')).toBeNull();
+    view.loadSubject('');
+    resolveRecords([MINIMAL_RECORD('42', 'cached-42')]);
+    await flushPromises();
+    expect(view.querySelector('.subject-timeline-section')).toBeNull();
+    expect(view.textContent).not.toContain('cached-42');
+  } finally {
+    read.mockRestore();
+  }
+});

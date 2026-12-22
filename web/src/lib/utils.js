@@ -91,27 +91,43 @@ export function sortRows(rows, col, dir) {
  * splitting string values by a delimiter.
  * @param {object[]} rows
  * @param {string} col
+ * @param {{ split?: string|null, limit?: number }} [options] - Stop after collecting limit distinct values; unbounded by default.
  * @returns {string[]}
  */
-export function uniqueValues(rows, col, { split = null } = {}) {
+export function uniqueValues(rows, col, { split = null, limit = Infinity } = {}) {
+  function* values() {
+    for (const row of rows) yield row[col];
+  }
+  return uniqueColumnValues(values(), { split, limit });
+}
+
+export function uniqueColumnValues(values, { split = null, limit = Infinity } = {}) {
   const seen = new Set();
-  for (const row of rows) {
-    const v = row[col];
+  if (limit <= 0) return [];
+  for (const v of values) {
     if (v == null || v === '') continue;
     if (Array.isArray(v)) {
       for (const item of v) {
         const s = String(item).trim();
         if (s) seen.add(s);
+        if (seen.size >= limit) break;
       }
     } else if (split) {
       for (const part of String(v).split(split).map((s) => s.trim()).filter(Boolean)) {
         seen.add(part);
+        if (seen.size >= limit) break;
       }
     } else {
       seen.add(String(v));
     }
+    if (seen.size >= limit) break;
   }
   return Array.from(seen).sort();
+}
+
+export function filterText(raw) {
+  const value = raw instanceof Date ? formatDatetime(raw) : raw;
+  return (Array.isArray(value) ? value.join(', ') : String(value ?? '')).toLowerCase();
 }
 
 /**
@@ -126,13 +142,7 @@ export function filterRows(rows, filters) {
   if (entries.length === 0) return rows;
   return rows.filter((row) =>
     entries.every(([col, val]) => {
-      const raw = row[col];
-      // Arrow returns timestamp columns as Date objects. Match the same UTC
-      // representation used by renderAssetRow instead of Date#toString(),
-      // which does not contain the searchable YYYY-MM-DD form.
-      const value = raw instanceof Date ? formatDatetime(raw) : raw;
-      const cell = (Array.isArray(value) ? value.join(', ') : String(value ?? '')).toLowerCase();
-      return cell.includes(val.toLowerCase());
+      return filterText(row[col]).includes(val.toLowerCase());
     }),
   );
 }

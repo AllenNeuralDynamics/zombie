@@ -32,6 +32,7 @@
 import { createProjectView } from '../project/view.js';
 import { createSubjectView } from '../subject/view.js';
 import { queryRows } from '../lib/arrow.js';
+import { createChangeTracker } from '../lib/tracking.js';
 
 /**
  * Resolve an asset-only deep link through the canonical asset index.
@@ -50,17 +51,18 @@ import { queryRows } from '../lib/arrow.js';
  * @param {string} assetName
  * @returns {Promise<{subjectId: string|null, projectName: string|null}>}
  */
-export async function resolveAssetContext(coordinator, assetName) {
+export async function resolveAssetContext(coordinator, assetName, indexed = false) {
   if (!coordinator || !assetName) return { subjectId: null, projectName: null };
   const safeAssetName = String(assetName).replace(/'/g, "''");
   const rows = await queryRows(
     coordinator,
     `SELECT subject_id::VARCHAR AS subject_id, project_name
-       FROM asset_basics
+       FROM ${indexed ? 'asset_locator' : 'asset_basics'}
       WHERE name = '${safeAssetName}'
         AND subject_id IS NOT NULL
       LIMIT 1`,
   );
+  if (indexed && !rows.length) return resolveAssetContext(coordinator, assetName);
   const subjectId = rows[0]?.subject_id;
   const projectName = rows[0]?.project_name;
   return {
@@ -70,7 +72,7 @@ export async function resolveAssetContext(coordinator, assetName) {
 }
 
 export function createCombinedView(opts = {}) {
-  const { coordinator } = opts;
+  const { coordinator, indexed = false, initialRecords, controller } = opts;
 
   const params = new URLSearchParams(window.location.search);
   const initialProject = params.get('project') ?? params.get('project_name') ?? '';
@@ -99,6 +101,7 @@ export function createCombinedView(opts = {}) {
   let currentSurgery = initialSurgery;
   let currentSurgeryTab = initialSurgeryTab;
   let _preserveAsset = !!initialAsset;
+  const trackSelection = createChangeTracker('View selection changed', undefined, 0);
 
   // ── Section scaffolding ──────────────────────────────────────────────────
   const { details: projectDetails, body: projectBody, setDetail: setProjectDetail } =
@@ -121,6 +124,12 @@ export function createCombinedView(opts = {}) {
 
   // ── URL sync ───────────────────────────────────────────────────────────────
   function syncUrl() {
+    const selection = {
+      project_name: currentProject,
+      subject_id: currentSubject,
+      asset_name: currentAsset,
+    };
+    trackSelection(JSON.stringify(selection), selection);
     const p = new URLSearchParams(window.location.search);
     if (currentProject) p.set('project', currentProject); else p.delete('project');
     p.delete('project_name');
@@ -139,7 +148,8 @@ export function createCombinedView(opts = {}) {
 
   // ── Subject view ─────────────────────────────────────────────────────────
   const subjectView = createSubjectView({
-    coordinator,
+    initialRecords, controller,
+    coordinator, indexed,
     embedded: true,
     selectedUnitId: currentUnitId || null,
     onUnitSelect: (unitId) => {
@@ -193,7 +203,7 @@ export function createCombinedView(opts = {}) {
 
   // ── Project view ───────────────────────────────────────────────────────────
   const projectView = createProjectView({
-    coordinator,
+    coordinator, indexed,
     embedded: true,
     onSubjectClick: (subjectId, { acquisitionName } = {}) => {
       openSubject(subjectId, { acquisitionName });
@@ -226,7 +236,7 @@ export function createCombinedView(opts = {}) {
   // then load its subject and keep the requested asset selected. Do this after
   // both child views exist so a late lookup cannot race their construction.
   if (!initialSubject && initialAsset && coordinator) {
-    resolveAssetContext(coordinator, initialAsset)
+    resolveAssetContext(coordinator, initialAsset, indexed)
       .then(({ subjectId, projectName }) => {
         // The user may have navigated elsewhere while the lookup was running.
         if (currentSubject || currentAsset !== initialAsset) return;

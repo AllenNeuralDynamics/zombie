@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Portal access log</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="eyebrow"><span class="brand">AIND DATA PORTAL</span><span class="environment">Production</span><span class="local">Local viewer</span></div>
+        <h1>Access log<span class="accent">.</span></h1>
+        <p class="source" id="source">Connecting to CloudWatch…</p>
+      </header>
+
+      <form id="filters" class="toolbar">
+        <div class="week-control"><span>Week</span><div><button type="button" id="previous-week" aria-label="Previous week">‹</button><strong id="week-label"></strong><button type="button" id="next-week" aria-label="Next week">›</button></div></div>
+        <label>Activity<select id="kind"><option value="accesses">Page opens</option><option value="all">All events</option></select></label>
+        <label class="checkbox"><input id="bots" type="checkbox" /> Include suspected bots</label>
+        <button id="refresh" type="submit">Refresh</button>
+      </form>
+
+      <section class="stats" aria-label="Access summary">
+        <article><span>Unique visitors</span><strong id="unique-visitors">—</strong></article>
+        <article><span>Page accesses</span><strong id="page-accesses">—</strong></article>
+        <article><span>Returning visitors</span><strong id="returning-visitors">—</strong></article>
+        <article><span>Avg. return time</span><strong id="return-time">—</strong></article>
+        <article><span>Sessions</span><strong id="sessions">—</strong></article>
+        <article><span>Accesses / visitor</span><strong id="accesses-per-visitor">—</strong></article>
+      </section>
+      <p id="analytics-warning" role="status" hidden></p>
+
+      <section class="access-plots" aria-label="Page accesses over time">
+        <div class="plot-heading"><h2>Accesses over time</h2></div>
+        <p id="visitor-focus" role="status"></p>
+        <div id="charts" class="charts"></div>
+        <article class="chart-card daily-visitors">
+          <div class="chart-heading"><h3>Daily unique visitors</h3></div>
+          <div id="daily-chart"></div>
+        </article>
+        <article class="chart-card daily-visitors"><div class="chart-heading"><h3>Average unique visitors by weekday</h3></div><div id="weekly-chart"></div></article>
+      </section>
+
+      <section class="results" aria-label="Recent accesses" aria-busy="true" id="results">
+        <div class="results-heading"><h2>Recent accesses</h2><span id="summary"></span></div>
+        <div id="error" role="alert" hidden></div>
+        <p id="status" role="status">Reading production logs…</p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Log time <span id="timezone"></span></th><th>Page</th><th>Activity</th><th>Browser</th><th>Context</th><th><span class="sr-only">Event details</span></th></tr></thead>
+            <tbody id="events"></tbody>
+          </table>
+        </div>
+        <div id="empty" class="empty" hidden><h3>No accesses in this window</h3><p id="empty-hint">Try a longer window or include suspected bots.</p></div>
+        <footer><span id="updated">Awaiting first query</span><span>Newest first · up to 200 events</span></footer>
+      </section>
+
+    </main>
+  </body>
+</html>

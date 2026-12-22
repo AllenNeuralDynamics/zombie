@@ -41,7 +41,8 @@ export function buildAssetsTable(assets, sourceMap, { onRowClick } = {}) {
   }
 
   const assignedDerived = new Set(Object.values(derivedByRaw).flat().map((r) => r.name));
-  const orphanDerived = assets.filter((r) => !rawAssets.includes(r) && !assignedDerived.has(r.name));
+  const rawSet = new Set(rawAssets);
+  const orphanDerived = assets.filter((r) => !rawSet.has(r) && !assignedDerived.has(r.name));
 
   // Flat ordered list preserving raw→derived grouping, used for pagination
   const orderedRows = [];
@@ -176,19 +177,25 @@ export async function fetchAssetsWithSources(coordinator, whereClause) {
             a.project_name, a.modalities, a.data_level, a.code_ocean, a.location,
             a.acquisition_type, sd.source_data
      FROM asset_basics a
-     LEFT JOIN source_data sd ON sd.name = a.name AND sd.source_data IS NOT NULL AND sd.source_data != ''
+     LEFT JOIN (
+       SELECT name, source_data, row_number() OVER () AS parent_order
+       FROM source_data WHERE source_data IS NOT NULL AND source_data != ''
+     ) sd ON sd.name = a.name
      WHERE ${whereClause}
-     ORDER BY a.acquisition_start_time DESC NULLS LAST`,
+     ORDER BY a.acquisition_start_time DESC NULLS LAST, sd.parent_order`,
   );
   const rows = arrowTableToRows(result);
 
-  const assets = rows.map(({ source_data: _, ...rest }) => rest);
-  const sourceMap = {};
-  for (const row of rows) {
-    if (row.source_data) {
-      sourceMap[row.name] = String(row.source_data).split(', ').filter(Boolean);
+  const assets = [];
+  const sourceMap = Object.create(null);
+  for (const { source_data, ...asset } of rows) {
+    if (!source_data || !Object.hasOwn(sourceMap, asset.name)) assets.push(asset);
+    if (source_data) {
+      const parents = sourceMap[asset.name] ??= [];
+      for (const name of String(source_data).split(', ')) {
+        if (name && !parents.includes(name)) parents.push(name);
+      }
     }
   }
-
   return { assets, sourceMap };
 }

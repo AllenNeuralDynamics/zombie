@@ -147,14 +147,21 @@ export function quoteIdentifier(identifier) {
  *   `SELECT * REPLACE(CAST(col AS type) AS col, ...)` to fix column types
  *   inline during table creation.
  * @param {string} [targetName=acorn.name] - Validated physical table name.
+ * @param {string[]} [columns] - Optional projection.
+ * @param {string} [kind] - TABLE or lazy VIEW.
  * @returns {string} The full CREATE TABLE … AS SELECT … SQL statement.
  */
-export function buildRegisterSql(acorn, columnCasts = {}, subjectIds = null, targetName = acorn.name) {
+export function buildRegisterSql(acorn, columnCasts = {}, subjectIds = null, targetName = acorn.name, columns, kind = 'TABLE') {
   const arg = buildParquetArg(acorn);
   const quotedTargetName = quoteIdentifier(targetName);
   const entries = Object.entries(columnCasts);
   let selectExpr = '*';
-  if (entries.length > 0) {
+  if (columns) {
+    selectExpr = columns.map(name => {
+      const id = quoteIdentifier(name);
+      return Object.hasOwn(columnCasts, name) ? `CAST(${id} AS ${columnCasts[name]}) AS ${id}` : id;
+    }).join(', ');
+  } else if (entries.length > 0) {
     const replaceExprs = entries
       .map(([col, type]) => `CAST(${col} AS ${type}) AS ${col}`)
       .join(', ');
@@ -183,7 +190,7 @@ export function buildRegisterSql(acorn, columnCasts = {}, subjectIds = null, tar
     }
   }
 
-  return `CREATE OR REPLACE TABLE ${quotedTargetName} AS SELECT ${selectExpr} FROM read_parquet(${arg})${whereClause}`;
+  return `CREATE OR REPLACE ${kind === 'VIEW' ? 'VIEW' : 'TABLE'} ${quotedTargetName} AS SELECT ${selectExpr} FROM read_parquet(${arg})${whereClause}`;
 }
 
 /**
@@ -320,8 +327,6 @@ export async function fetchMetadata(versionsUrl, { onProgress } = {}) {
   const { baseUrl } = await resolveLatestVersion(versionsUrl);
   _resolvedBaseUrl = baseUrl;
 
-  // 2. Load the distributed registry: each acorn entry lives at
-  // `<version>/cache_registry/<table>.json` (there is no single registry file).
   onProgress?.({ phase: 'registry' });
   const metadata = await fetchDistributedRegistry(baseUrl);
   metadata.baseUrl = baseUrl;
@@ -331,7 +336,7 @@ export async function fetchMetadata(versionsUrl, { onProgress } = {}) {
 /**
  * Load the distributed registry: each acorn entry lives at
  * `<version>/cache_registry/<table>.json`. We list the folder over the
- * anonymous S3 REST API, then fetch every entry in parallel.
+ * anonymous S3 REST API and fetch only entries missing or changed since the snapshot.
  *
  * @param {string} baseUrl - Resolved version base URL (…/data-asset-cache/<version>).
  * @returns {Promise<{ acorns: object[] }>}
@@ -342,24 +347,34 @@ async function fetchDistributedRegistry(baseUrl) {
   const listUrl =
     `https://${S3_BUCKET}.s3.${S3_REGION}.amazonaws.com/` +
     `?list-type=2&prefix=${encodeURIComponent(prefix)}&max-keys=1000`;
-  // The ListObjectsV2 XML response carries no cache validators from S3, so
-  // it always hits the network regardless of cache mode — default is fine.
-  const listResp = await fetch(listUrl);
+  const [listResp, snapshot] = await Promise.all([
+    fetch(listUrl),
+    fetch(`${baseUrl}/registry_snapshot.json`)
+      .then(r => r.ok ? r.json() : null)
+      .catch(() => null),
+  ]);
   if (!listResp.ok) {
     throw new Error(
       `Failed to list registry at ${listUrl}: ${listResp.status} ${listResp.statusText}`,
     );
   }
   const xml = await listResp.text();
-  const keys = [];
-  const re = /<Key>([^<]+\.json)<\/Key>/g;
-  let m;
-  while ((m = re.exec(xml)) !== null) keys.push(m[1]);
-  if (keys.length === 0) {
-    throw new Error(`Registry folder ${prefix} is empty`);
+  const entries = [];
+  for (const [block] of xml.matchAll(/<Contents>[\s\S]*?<\/Contents>/g)) {
+    const key = block.match(/<Key>([^<]+\.json)<\/Key>/)?.[1];
+    const etag = block.match(/<ETag>([^<]+)<\/ETag>/)?.[1].replace(/&quot;|"/g, '');
+    if (key) entries.push({ key, etag });
   }
+  if (!entries.length) throw new Error(`Registry folder ${prefix} is empty`);
   const tables = await Promise.all(
-    keys.map(async (key) => {
+    entries.map(async ({ key, etag }) => {
+      const cached = snapshot?.[key];
+      if (etag && cached?.etag === etag) {
+        try {
+          validateAcorn(cached.table);
+          return cached.table;
+        } catch { /* Fall through to the original fragment. */ }
+      }
       const url = `https://${S3_BUCKET}.s3.${S3_REGION}.amazonaws.com/${key}`;
       // Normal caching: these objects carry Last-Modified/ETag, so repeat
       // page loads within the browser's heuristic freshness window are
@@ -482,6 +497,7 @@ export async function registerEagerTables(coordinator, metadata, {
   onProgress,
   requiredTables = ['asset_basics'],
   optionalTables = [],
+  assetColumns,
 } = {}) {
   const overlap = requiredTables.filter((t) => optionalTables.includes(t));
   if (overlap.length > 0) {
@@ -507,7 +523,9 @@ export async function registerEagerTables(coordinator, metadata, {
     const { name, required } = requested[i];
     onProgress?.({ phase: 'table', step: i, total: requested.length, name });
     try {
-      await registerAcornTable(coordinator, acornsByName.get(name));
+      await registerAcornTable(coordinator, acornsByName.get(name), {
+        columns: name === 'asset_basics' ? assetColumns : undefined,
+      });
       registered.push(name);
     } catch (err) {
       console.warn(
@@ -629,10 +647,10 @@ export async function fetchSubjectIdsForQuery(coordinator, queryFilter) {
  * @param {import('@uwdata/mosaic-core').Coordinator} coordinator
  * @returns {Promise<string[]>} Sorted list of subject ID strings (may be empty on error).
  */
-export async function fetchAllSubjectIds(coordinator) {
+export async function fetchAllSubjectIds(coordinator, indexed = false) {
   try {
     const result = await coordinator.query(
-      `SELECT DISTINCT subject_id::VARCHAR AS subject_id FROM asset_basics WHERE subject_id IS NOT NULL ORDER BY 1`,
+      `SELECT DISTINCT subject_id::VARCHAR AS subject_id FROM ${indexed ? 'asset_locator' : 'asset_basics'} WHERE subject_id IS NOT NULL ORDER BY 1`,
     );
     const col = result.getChild('subject_id');
     if (!col) return [];
@@ -668,9 +686,9 @@ export async function fetchSubjectIdsForProject(coordinator, projectName) {
  * @param {string}        [options.targetName=acorn.name] - Physical table name.
  * @returns {Promise<string>}
  */
-export async function registerAcornTable(coordinator, acorn, { subjectIds = null, targetName = acorn.name } = {}) {
+export async function registerAcornTable(coordinator, acorn, { subjectIds = null, targetName = acorn.name, columns } = {}) {
   const casts = ACORN_COLUMN_CASTS[acorn.name] ?? {};
-  const sql = buildRegisterSql(acorn, casts, subjectIds, targetName);
+  const sql = buildRegisterSql(acorn, casts, subjectIds, targetName, columns);
   await coordinator.exec(sql);
   return targetName;
 }

@@ -28,10 +28,15 @@ vi.mock('../lib/arrow.js', () => ({
   queryRows: vi.fn(),
 }));
 
+vi.mock('../lib/tracking.js', () => ({
+  createChangeTracker: vi.fn(() => vi.fn()),
+}));
+
 import { queryRows } from '../lib/arrow.js';
 import { createProjectView } from '../project/view.js';
 import { createSubjectView } from '../subject/view.js';
-import { createCombinedView } from '../combined/view.js';
+import { createCombinedView, resolveAssetContext } from '../combined/view.js';
+import { createChangeTracker } from '../lib/tracking.js';
 
 function flushPromises() {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -52,6 +57,10 @@ describe('surgery URL state', () => {
     expect(params.get('color')).toBe('red');
     options.onTimelineSelect({ type: 'Acquisition' }, { surgeryKey: null });
     options.onAcquisitionSelect('asset-1');
+    expect(createChangeTracker.mock.results[0].value).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { project_name: '', subject_id: '775743', asset_name: 'asset-1' },
+    );
     params = new URL(window.location.href).searchParams;
     expect(params.has('surgery')).toBe(false);
     expect(params.has('surgery_tab')).toBe(false);
@@ -187,4 +196,11 @@ describe('createCombinedView — project name from an asset deep link', () => {
     expect(detailText(projectSection(root))).toBe('');
     expect(projectSection(root).open).toBe(false);
   });
+});
+
+it('checks the full inventory when an asset is missing from the locator', async () => {
+  queryRows.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce([{ subject_id: '42', project_name: 'P' }]);
+  expect(await resolveAssetContext({}, 'asset', true)).toEqual({ subjectId: '42', projectName: 'P' });
+  expect(queryRows.mock.calls[0][1]).toContain('FROM asset_locator');
+  expect(queryRows.mock.calls[1][1]).toContain('FROM asset_basics');
 });
