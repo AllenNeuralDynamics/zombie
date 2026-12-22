@@ -1,3 +1,21 @@
+import { isJsReference, parseJsReference } from './js-references.js';
+
+/** Split a metric reference on `;` into ordered components, parsing any `js:` entries. */
+export function parseReferenceComponents(reference) {
+  if (typeof reference !== 'string') return [];
+  return reference.split(';').map(part => part.trim()).filter(Boolean).map(part => {
+    const js = parseJsReference(part);
+    const query = js?.params.toString();
+    const groupKey = js ? `js:${js.type}${query ? `?${query}` : ''}` : part;
+    return { reference: part, groupKey, js };
+  });
+}
+
+/** The reference with `js:` action params removed; metrics sharing a key share one rendered view. */
+export function referenceGroupKey(reference) {
+  return parseReferenceComponents(reference).map(component => component.groupKey).join(';');
+}
+
 export function parseQCRecord(record) {
   const qc = record.quality_control ?? {};
   const metrics = [];
@@ -15,8 +33,8 @@ export function parseQCRecord(record) {
         const parsedMetric = normalizeMetric(metric);
         normalized.push(parsedMetric);
         if (typeof parsedMetric.reference === 'string' && parsedMetric.reference) {
-          const parts = parsedMetric.reference.split(';').map(part => part.trim()).filter(Boolean);
-          if (parts.some(part => normalizeReference(part) !== part)) {
+          const parts = parseReferenceComponents(parsedMetric.reference);
+          if (parts.some(({ reference, js }) => !js && normalizeReference(reference) !== reference)) {
             metricErrors.push(`Metric "${parsedMetric.name ?? index + 1}": the media path had to be normalized for display. Please report this to the owner of the processing pipeline so they can fix the QCMetric.reference.`);
           }
         }
@@ -187,6 +205,10 @@ export function resolveReference(reference, s3Bucket, s3Prefix, rawS3Loc = '') {
 
   if (reference.includes(';')) {
     return { url: reference, type: 'multi' };
+  }
+
+  if (isJsReference(reference)) {
+    return { url: reference.trim(), type: 'js' };
   }
 
   const decodedReference = normalizeReference(reference);

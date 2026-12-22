@@ -192,6 +192,54 @@ one-per-responding-trial proxy the DR parquet cache is limited to.
 Times in the cache are in the NWB session clock (t=0 = `session_start_time`);
 the adapter shifts to "first trial at zero" on read.
 
+## `js:` QC References
+
+A QC metric reference of the form `js:<type>?<params>` is rendered by a JS
+function instead of being treated as a file or URL. `resolveReference`
+(`qc/data.js`) detects the prefix before any S3/HTTP handling, and
+`renderMedia` (`qc/media.js`) hands it to `renderJsReference`
+(`qc/js-references.js`). These references are never presigned, so any data they
+point at must be publicly readable.
+
+- `<type>` must be a key in the explicit `RENDERERS` whitelist in
+  `qc/js-references.js`. Renderers live in `qc/js-renderers/` and take
+  `(params: URLSearchParams, ctx) => HTMLElement`. Unknown types or renderer
+  errors render an inline `.qc-media-error`.
+- `neuroglancer`: `image` (s3:// OME-Zarr), `skeleton` (s3:// precomputed),
+  either of which may instead be a path relative to the asset's S3 location
+  (an error if the asset has none), optional `segments` (comma-separated IDs; default: all IDs in
+  `segment_properties`) and `range` (`lo,hi` contrast; default: 5–95th
+  percentile of non-zero voxels sampled at a coarse level). The initial view
+  fits the skeleton bounds. Embeds the vendored `/ng/index.html?chrome` (stock
+  Neuroglancer UI; without `?chrome` the embed hides all chrome, as ExaSPIM uses it)
+  with a pop-out to neuroglancer-demo. Optional `showAtlas` (bare,
+  `showAtlas=true`, or `showAtlas=false`) adds the CCFv3 Atlas overlay
+  when enabled: the root mesh in 3D and every structure in the 2D cross
+  sections (`notSelectedAlpha`); the input image or skeleton must already be
+  CCF-aligned. Its colors come from the same public morphology API as ExaSPIM,
+  fetched in parallel with the other data, and the layer is built once they
+  arrive. If they cannot be loaded, the viewer remains available with a
+  visible warning and Neuroglancer's default colors.
+
+- `action` is reserved on every `js:` reference: `action=<name>:<args>` (repeatable)
+  is stripped before rendering/grouping, so metrics differing only by action share
+  one accordion pane and one render. Each such metric card gets a button that calls
+  `el.qcActions[name](args)` on the rendered element (`runJsAction`); standalone
+  renders (dialog/hover) apply the actions immediately. Neuroglancer supports
+  `segments:<id,id>` (select + fit) and `goto:<x,y,z>` (µm; centers a 1000 µm view and
+  selects the worst-status `qc_errors` point there in the opened selection panel). Any renderer can opt in
+  by attaching `qcActions`.
+- A renderer may also attach `qcAnnotate(name, args, { metric, status })`, which records
+  an action's data without running it. Every rendered group view (accordion pane, table
+  dialog) calls it for each grouped metric's actions. Neuroglancer turns each `goto` into a
+  point in an editable local `qc_errors` annotation layer, tagged with its metric and status
+  (a port of neuron-ng's `review_layer`, in `neuroglancer-review.js`). The table dialog
+  then runs the clicked metric's actions. No `js:` reference gets a table hover preview.
+
+The vendored Neuroglancer in `web/public/ng/` must include every lazy chunk and
+`.wasm` asset its bundle references; Vite's dev server masks missing ones with
+an HTML 200, and a missing blosc chunk silently blanks zarr image layers.
+
 ## Plotting
 
 **Never hand-roll SVG for charts.** Query DuckDB, convert to plain rows with
